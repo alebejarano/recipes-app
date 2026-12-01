@@ -27,6 +27,7 @@ const config: ExpoConfig & { newArchEnabled: boolean } = {
   userInterfaceStyle: 'automatic',
   newArchEnabled: true,
   ios: {
+    bundleIdentifier: 'studio.alpinova.dropsauce',
     supportsTablet: true,
     infoPlist: {
       NSPhotoLibraryUsageDescription: 'Allow access to your photo library to add recipe images.',

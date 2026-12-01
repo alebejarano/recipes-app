@@ -83,6 +83,8 @@ const POLICY_SECTIONS_BY_LOCALE: Record<'en' | 'es', readonly PolicySection[]> =
                 paragraphs: [
                     'Apple App Store or Google Play processes payment credentials and the purchase transaction. Dropsauce does not receive full card or bank details.',
                     'Dropsauce may receive and store limited subscription information needed to provide Premium, such as the store, product or plan, billing period, purchase status, entitlement status, renewal or expiry information, and transaction or receipt identifiers.',
+                    'On iOS and Android, Dropsauce uses RevenueCat to validate purchases, manage and restore Premium access, analyze subscription activity, and provide subscription support. RevenueCat processes purchase and subscription records, app user identifiers, and technical data such as IP address, app and operating-system version, and locale.',
+                    'For signed-in users, Dropsauce shares the internal account identifier, email address, and display name, if provided, with RevenueCat to associate subscription records with the account and help resolve customer-support requests. This sharing can occur before a Premium purchase. In guest mode, RevenueCat uses an automatically generated app user identifier.',
                 ],
             },
             {
@@ -148,14 +150,18 @@ const POLICY_SECTIONS_BY_LOCALE: Record<'en' | 'es', readonly PolicySection[]> =
         bullets: [
             'Supabase: authentication, database, cloud storage, synchronization, and backend functions',
             'PostHog: optional analytics and diagnostics when the user opts in',
+            'RevenueCat, Inc.: purchase validation, subscription and entitlement management, purchase restoration, subscription analytics, and customer support; it acts as a data processor for Dropsauce',
             'Apple App Store and Google Play: subscription purchase, payment, billing, cancellation, and refund administration',
             'Professional advisers, courts, regulators, public authorities, or law-enforcement bodies when legally required or necessary to protect legal rights.',
         ],
+        footer:
+            'RevenueCat may use subprocessors, including AI providers such as Cursor, OpenAI, and Anthropic, for internal operations such as investigating support requests. These providers are subject to RevenueCat\'s data-processing and confidentiality obligations. Current details are available at https://www.revenuecat.com/subprocessors and https://www.revenuecat.com/dpa.',
     },
     {
-        title: '7. European Storage and International Transfers',
+        title: '7. Data Storage and International Transfers',
         paragraphs: [
             'Dropsauce configures its primary cloud database, file storage, backend, and PostHog analytics data residency in the European Union.',
+            'RevenueCat and its subprocessors process subscription-related personal data in the United States. This processing is separate from Dropsauce\'s European cloud storage. RevenueCat\'s Data Processing Addendum incorporates Standard Contractual Clauses for transfers from the European Economic Area where required.',
             'Some providers or their subprocessors may access limited data from outside the European Economic Area for support, security, or service operation. Where this occurs, Dropsauce relies on an applicable adequacy decision, Standard Contractual Clauses, or another lawful GDPR transfer safeguard.',
             'Apple and Google process store and payment data under their own privacy terms and international-transfer arrangements.',
         ],
@@ -166,6 +172,7 @@ const POLICY_SECTIONS_BY_LOCALE: Record<'en' | 'es', readonly PolicySection[]> =
             'Guest data remains on the device until the user deletes it, clears the app data, or uninstalls the app. Dropsauce cannot recover guest data that was never synchronized.',
             'Account, profile, preference, entitlement, and cloud content data is retained while the account is active or as needed to provide the requested service.',
             'A user can delete the account from Privacy & Security settings, follow the instructions at https://dropsauce.app/delete-account, or request deletion at hello@dropsauce.app. Account deletion removes the account, cloud database content, stored recipe images, imported documents, and import-usage state from active systems.',
+            'Account deletion in Dropsauce does not automatically delete RevenueCat subscription records. To request access to or deletion of those records, contact hello@dropsauce.app. Requests are handled subject to applicable legal retention requirements. Deleting a Dropsauce account does not cancel an Apple or Google subscription; cancellation must be managed through the relevant store.',
             'Limited records may be retained when required by tax, accounting, fraud-prevention, dispute-resolution, or other legal obligations. Residual encrypted backups are deleted or overwritten according to the service provider\'s backup cycle and are not used for ordinary business purposes.',
             'Optional analytics events are retained only for the configured analytics retention period and should not be kept longer than necessary for product and reliability analysis.',
         ],
@@ -264,6 +271,8 @@ const POLICY_SECTIONS_BY_LOCALE: Record<'en' | 'es', readonly PolicySection[]> =
                     paragraphs: [
                         'Apple App Store o Google Play tratan las credenciales de pago y la transacción de compra. Dropsauce no recibe datos completos de tarjeta o banco.',
                         'Dropsauce puede recibir y almacenar información limitada de suscripción necesaria para prestar Premium, como la tienda, el producto o plan, el período de facturación, el estado de compra, el estado del derecho de acceso, la información de renovación o vencimiento y los identificadores de transacción o recibo.',
+                        'En iOS y Android, Dropsauce utiliza RevenueCat para validar compras, gestionar y restaurar el acceso Premium, analizar la actividad de suscripciones y prestar soporte sobre suscripciones. RevenueCat trata registros de compras y suscripciones, identificadores de usuario de la app y datos técnicos como la dirección IP, la versión de la app y del sistema operativo y la configuración regional.',
+                        'Para los usuarios que han iniciado sesión, Dropsauce comparte con RevenueCat el identificador interno de cuenta, el correo electrónico y el nombre para mostrar, si se ha facilitado, para asociar los registros de suscripción con la cuenta y ayudar a resolver solicitudes de soporte. Estos datos pueden compartirse antes de una compra Premium. En modo invitado, RevenueCat utiliza un identificador de usuario de la app generado automáticamente.',
                     ],
                 },
                 {
@@ -329,14 +338,18 @@ const POLICY_SECTIONS_BY_LOCALE: Record<'en' | 'es', readonly PolicySection[]> =
             bullets: [
                 'Supabase: autenticación, base de datos, almacenamiento en la nube, sincronización y funciones backend',
                 'PostHog: analítica y diagnósticos opcionales cuando el usuario se adhiere',
+                'RevenueCat, Inc.: validación de compras, gestión de suscripciones y derechos de acceso, restauración de compras, analítica de suscripciones y atención al cliente; actúa como encargado del tratamiento para Dropsauce',
                 'Apple App Store y Google Play: compra de suscripciones, pago, facturación, cancelación y administración de reembolsos',
                 'Asesores profesionales, juzgados, reguladores, autoridades públicas o fuerzas de seguridad cuando sea legalmente exigible o necesario para proteger derechos legales.',
             ],
+            footer:
+                'RevenueCat puede utilizar subencargados, incluidos proveedores de IA como Cursor, OpenAI y Anthropic, para operaciones internas como investigar solicitudes de soporte. Estos proveedores están sujetos a las obligaciones de tratamiento de datos y confidencialidad de RevenueCat. Los detalles actuales están disponibles en https://www.revenuecat.com/subprocessors y https://www.revenuecat.com/dpa.',
         },
         {
-            title: '7. Almacenamiento Europeo y Transferencias Internacionales',
+            title: '7. Almacenamiento de Datos y Transferencias Internacionales',
             paragraphs: [
                 'Dropsauce configura la residencia principal de su base de datos en la nube, almacenamiento de archivos, backend y analítica de PostHog en la Unión Europea.',
+                'RevenueCat y sus subencargados tratan datos personales relacionados con las suscripciones en Estados Unidos. Este tratamiento es independiente del almacenamiento en la nube de Dropsauce en Europa. El Acuerdo de Tratamiento de Datos de RevenueCat incorpora Cláusulas Contractuales Tipo para las transferencias desde el Espacio Económico Europeo cuando sean necesarias.',
                 'Algunos proveedores o sus subencargados pueden acceder a datos limitados desde fuera del Espacio Económico Europeo por soporte, seguridad u operación del servicio. Cuando esto ocurre, Dropsauce se apoya en una decisión de adecuación aplicable, Cláusulas Contractuales Tipo u otra garantía lícita de transferencia conforme al RGPD.',
                 'Apple y Google tratan los datos de tienda y pago conforme a sus propios términos de privacidad y mecanismos de transferencias internacionales.',
             ],
@@ -347,6 +360,7 @@ const POLICY_SECTIONS_BY_LOCALE: Record<'en' | 'es', readonly PolicySection[]> =
                 'Los datos de invitado permanecen en el dispositivo hasta que el usuario los elimine, borre los datos de la app o desinstale la app. Dropsauce no puede recuperar datos de invitado que nunca se hayan sincronizado.',
                 'Los datos de cuenta, perfil, preferencias, derechos y contenido en la nube se conservan mientras la cuenta esté activa o mientras sean necesarios para prestar el servicio solicitado.',
                 'El usuario puede eliminar la cuenta desde Privacidad y seguridad, seguir las instrucciones en https://dropsauce.app/delete-account o solicitar la eliminación en hello@dropsauce.app. La eliminación de la cuenta borra la cuenta, el contenido de la base de datos en la nube, las imágenes de recetas almacenadas, los documentos importados y el estado de uso de importaciones de los sistemas activos.',
+                'Eliminar la cuenta en Dropsauce no elimina automáticamente los registros de suscripción de RevenueCat. Para solicitar el acceso o la eliminación de esos registros, escribe a hello@dropsauce.app. Las solicitudes se gestionan con sujeción a los requisitos legales de conservación aplicables. Eliminar una cuenta de Dropsauce no cancela una suscripción de Apple o Google; la cancelación debe gestionarse en la tienda correspondiente.',
                 'Pueden conservarse registros limitados cuando lo exijan obligaciones fiscales, contables, de prevención del fraude, resolución de disputas u otras obligaciones legales. Las copias de seguridad cifradas residuales se eliminan o sobrescriben según el ciclo de backups del proveedor de servicio y no se usan para fines ordinarios del negocio.',
                 'Los eventos opcionales de analítica solo se conservan durante el período configurado de retención de analítica y no deben guardarse más tiempo del necesario para el análisis del producto y la fiabilidad.',
             ],
@@ -402,7 +416,7 @@ export default function PrivacyPolicyScreen({ onBack }: PrivacyPolicyScreenProps
     return (
         <ProfileSubpageLayout
             title={t('auth.legal.privacyPolicyTitle')}
-            subtitle={t('auth.legal.lastUpdated')}
+            subtitle={t('auth.legal.privacyLastUpdated')}
             onBack={handleBack}
         >
             <Text style={styles.intro}>{t('auth.legal.privacyIntro')}</Text>
