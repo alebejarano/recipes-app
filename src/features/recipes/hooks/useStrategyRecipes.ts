@@ -7,7 +7,7 @@ import { useCreateRecipe } from '@/features/recipes/hooks/useCreateRecipe'
 import { useDeleteRecipe } from '@/features/recipes/hooks/useDeleteRecipe'
 import { useRecipe } from '@/features/recipes/hooks/useRecipe'
 import { useRecipesList } from '@/features/recipes/hooks/useRecipesList'
-import { useCreateLocalRecipe, useDeleteLocalRecipe, useLocalRecipe, useLocalRecipesList, useUpdateLocalRecipe } from '@/features/recipes/hooks/useLocalRecipes'
+import { useDeleteLocalRecipe, useLocalRecipe, useLocalRecipesList, useUpdateLocalRecipe } from '@/features/recipes/hooks/useLocalRecipes'
 import { useUpdateRecipe } from '@/features/recipes/hooks/useUpdateRecipe'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
 
@@ -78,30 +78,7 @@ export function useStrategyRecipe(id: string, mode: StorageScreenMode = 'auth') 
 }
 
 export function useStrategyCreateRecipe(mode: StorageScreenMode = 'auth') {
-  const { cloudSyncEnabled } = useStorageStrategy()
-  const { shouldUseLocalData } = useStorageDataMode(mode)
-  const cloudMutation = useCreateRecipe()
-  const localMutation = useCreateLocalRecipe()
-  return shouldUseLocalData
-    ? localMutation
-    : {
-        ...cloudMutation,
-        mutateAsync: async (values: Parameters<typeof cloudMutation.mutateAsync>[0]) => {
-          try {
-            return await cloudMutation.mutateAsync(values)
-          } catch (error) {
-            if (!cloudSyncEnabled || !isConnectivityError(error)) throw error
-            logOperationalEvent('offline_fallback_saved', {
-              operation: 'create_recipe',
-              entity: 'recipe',
-              category: getErrorCategory(error),
-              count: 1,
-              queued: true,
-            })
-            return localMutation.mutateAsync(values)
-          }
-        },
-      }
+  return useCreateRecipe(mode)
 }
 
 export function useStrategyUpdateRecipe(id: string, mode: StorageScreenMode = 'auth') {

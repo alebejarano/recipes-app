@@ -8,6 +8,7 @@ import { AuthProvider, useAuth } from '@/features/auth/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 
 jest.mock('@/lib/supabase', () => ({
+    getPersistedSessionUser: jest.fn().mockResolvedValue(null),
     supabase: {
         auth: {
             getSession: jest.fn(),

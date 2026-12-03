@@ -2,11 +2,13 @@ import { ensureLocalSqliteMigrationReady } from '@/lib/localSqliteMigration'
 import { getAllAsync, runSqlAsync } from '@/lib/sqlite'
 import { createNote } from '@/features/notes/api/notesRepo'
 import { createRecipe, ensureCloudRecipeImageUrl } from '@/features/recipes/api/recipesRepo'
+import { markLocalRecipeSynced } from '@/features/recipes/storage/localRecipesStorage'
 import { normalizeMealTimes } from '@/features/recipes/types/mealTimes'
 import { getUserFacingErrorMessage } from '@/lib/userFacingError'
 
 type LocalRecipeRow = {
   id: string
+  version: number | null
   owner_user_id: string | null
   cloud_id: string | null
   title: string | null
@@ -121,6 +123,9 @@ export async function migrateLocalDataToCloudOnPremium(userId: string): Promise<
     try {
       const imageUrl = await ensureCloudRecipeImageUrl(row.image_url ?? null)
       const created = await createRecipe({
+        clientId: row.id,
+        clientVersion: row.version ?? 1,
+        ownerUserId,
         title: row.title?.trim() || 'Untitled recipe',
         subtitle: row.subtitle ?? null,
         description: row.description ?? null,
@@ -135,12 +140,11 @@ export async function migrateLocalDataToCloudOnPremium(userId: string): Promise<
         servings: row.servings ?? null,
       })
 
-      await runSqlAsync(
-        `UPDATE local_recipes
-          SET owner_user_id = ?, cloud_id = ?, dirty = ?, last_synced_at = ?, updated_at = ?
-          WHERE id = ?;`,
-        [ownerUserId, created.id, 0, now, now, row.id]
-      )
+      await runSqlAsync('UPDATE local_recipes SET owner_user_id = ? WHERE id = ? AND owner_user_id IS NULL;', [ownerUserId, row.id])
+      await markLocalRecipeSynced({
+        localId: row.id, ownerUserId, cloudId: created.id,
+        uploadedVersion: Math.min(row.version ?? 1, created.creationVersion),
+      })
       recipesUploaded += 1
     } catch (error) {
       failures.push(

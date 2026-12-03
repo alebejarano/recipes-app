@@ -6,7 +6,6 @@ import React, {
   useRef,
   useState,
 } from 'react'
-import AsyncStorage from '@react-native-async-storage/async-storage'
 import { AppState, Platform } from 'react-native'
 import Purchases, {
   CustomerInfo,
@@ -19,6 +18,7 @@ import Purchases, {
 import RevenueCatUI, { PAYWALL_RESULT } from 'react-native-purchases-ui'
 
 import { useAuth } from '@/features/auth/context/AuthContext'
+import { useCachedSubscription, type SubscriptionVerificationStatus } from '@/features/subscription/hooks/useCachedSubscription'
 import { FREE_PLAN_MAX_RECIPES } from '@/features/subscription/constants/limits'
 import {
   REVENUECAT_ENTITLEMENT_ID,
@@ -35,6 +35,7 @@ type SubscriptionContextValue = {
   billingCycle: BillingCycle
   upgradeStatus: UpgradeStatus
   isLoaded: boolean
+  verificationStatus: SubscriptionVerificationStatus
   recipesCount: number
   maxFreeRecipes: number
   customerInfo: CustomerInfo | null
@@ -54,8 +55,7 @@ type SubscriptionContextValue = {
 }
 
 const IS_REVENUECAT_NATIVE_PLATFORM = Platform.OS === 'ios' || Platform.OS === 'android'
-const PLAN_KEY_PREFIX = 'subscription:plan:user:'
-let hasConfiguredRevenueCat = false
+let identityQueue = Promise.resolve()
 
 function getRevenueCatApiKey() {
   const platformKey = Platform.select({
@@ -147,6 +147,35 @@ function createUnconfiguredError() {
   )
 }
 
+function ensureRevenueCatIdentity(userId: string | null, isCurrent: () => boolean) {
+  // Serialize native identity changes so a slow previous login cannot finish
+  // after the next account has logged in. Offerings and reads stay independent.
+  const pending = identityQueue.then(async () => {
+    if (!isCurrent()) return null
+    const apiKey = getRevenueCatApiKey()
+    if (!apiKey) throw createUnconfiguredError()
+    const configured = await Purchases.isConfigured()
+    if (!isCurrent()) return null
+    if (!configured) {
+      await Purchases.setLogLevel(LOG_LEVEL.WARN)
+      if (!isCurrent()) return null
+      Purchases.configure({ apiKey, appUserID: userId ?? undefined })
+      return { customerInfo: null }
+    }
+    if (userId) {
+      const currentId = await Purchases.getAppUserID()
+      if (!isCurrent()) return null
+      if (currentId !== userId) return Purchases.logIn(userId)
+    } else if (!(await Purchases.isAnonymous())) {
+      if (!isCurrent()) return null
+      return { customerInfo: await Purchases.logOut() }
+    }
+    return { customerInfo: null }
+  })
+  identityQueue = pending.then(() => {}, () => {})
+  return pending
+}
+
 function isAlreadyOwnedPurchaseError(error: unknown) {
   if (!error || typeof error !== 'object') return false
 
@@ -194,6 +223,7 @@ export const SubscriptionContext = createContext<SubscriptionContextValue>({
   billingCycle: 'month',
   upgradeStatus: 'idle',
   isLoaded: false,
+  verificationStatus: 'checking',
   recipesCount: 0,
   maxFreeRecipes: FREE_PLAN_MAX_RECIPES,
   customerInfo: null,
@@ -226,91 +256,104 @@ export function SubscriptionProvider({
   maxFreeRecipes = FREE_PLAN_MAX_RECIPES,
 }: Props) {
   const { user, isLoading: isAuthLoading } = useAuth()
-  const [customerInfo, setCustomerInfo] = useState<CustomerInfo | null>(null)
-  const [offerings, setOfferings] = useState<PurchasesOfferings | null>(null)
-  const [currentOffering, setCurrentOffering] = useState<PurchasesOffering | null>(null)
-  const [upgradeStatus, setUpgradeStatusState] = useState<UpgradeStatus>('idle')
-  const [isLoaded, setIsLoaded] = useState(
-    () => !IS_REVENUECAT_NATIVE_PLATFORM || !getRevenueCatApiKey()
-  )
-  const [isRevenueCatConfigured, setIsRevenueCatConfigured] = useState(false)
-  const activeUserIdRef = useRef<string | null>(null)
-  const listenerRef = useRef<((info: CustomerInfo) => void) | null>(null)
-  const identitySyncIdRef = useRef(0)
+  const userId = user?.id ?? null
+  const {
+    customerInfo, plan, isLoaded: isCacheLoaded, verificationStatus,
+    acceptCustomerInfo, markUnavailable, isCurrent, setPlan,
+  } = useCachedSubscription(userId)
+  const isLoaded = !isAuthLoading && isCacheLoaded
+  const [offeringState, setOfferingState] = useState<{ userId: string | null; value: PurchasesOfferings } | null>(null)
+  const offerings = offeringState?.userId === userId ? offeringState.value : null
+  const currentOffering = offerings?.current ?? null
+  const [upgradeState, setUpgradeState] = useState<{ isCurrent: () => boolean; status: UpgradeStatus }>({ isCurrent, status: 'idle' })
+  const upgradeStatus = upgradeState.isCurrent === isCurrent ? upgradeState.status : 'idle'
+  // Match this account transition, not just its ID: A -> B -> A must wait
+  // until the native SDK has actually switched back to A.
+  const [configuredScope, setConfiguredScope] = useState<{ isCurrent: () => boolean } | null>(null)
+  const isRevenueCatConfigured = configuredScope?.isCurrent === isCurrent
+  const refreshInFlightRef = useRef<{ isCurrent: () => boolean; promise: Promise<CustomerInfo | null> } | null>(null)
 
   const refreshOfferings = useCallback(async () => {
     if (!IS_REVENUECAT_NATIVE_PLATFORM) return null
-
+    const identity = await ensureRevenueCatIdentity(userId, isCurrent)
+    if (!identity || !isCurrent()) return null
+    if (identity.customerInfo) await acceptCustomerInfo(identity.customerInfo)
     const nextOfferings = await Purchases.getOfferings()
-    setOfferings(nextOfferings)
-    setCurrentOffering(nextOfferings.current ?? null)
+    if (isCurrent()) setOfferingState({ userId, value: nextOfferings })
     return nextOfferings
-  }, [])
+  }, [acceptCustomerInfo, isCurrent, userId])
 
-  const refreshCustomerInfo = useCallback(async () => {
-    if (!IS_REVENUECAT_NATIVE_PLATFORM) return null
-
-    const nextCustomerInfo = await Purchases.getCustomerInfo()
-    setCustomerInfo(nextCustomerInfo)
-    return nextCustomerInfo
-  }, [])
+  const refreshCustomerInfo = useCallback((): Promise<CustomerInfo | null> => {
+    if (!IS_REVENUECAT_NATIVE_PLATFORM) return Promise.resolve(null)
+    if (refreshInFlightRef.current?.isCurrent === isCurrent) return refreshInFlightRef.current.promise
+    const promise = (async () => {
+      try {
+        const identity = await ensureRevenueCatIdentity(userId, isCurrent)
+        if (!identity || !isCurrent()) return null
+        setConfiguredScope({ isCurrent })
+        if (identity.customerInfo) await acceptCustomerInfo(identity.customerInfo)
+        const nextCustomerInfo = await Purchases.getCustomerInfo()
+        if (!isCurrent()) return null
+        await acceptCustomerInfo(nextCustomerInfo)
+        return nextCustomerInfo
+      } catch (error) {
+        await markUnavailable()
+        throw error
+      }
+    })()
+    refreshInFlightRef.current = { isCurrent, promise }
+    const clear = () => {
+      if (refreshInFlightRef.current?.promise === promise) refreshInFlightRef.current = null
+    }
+    void promise.then(clear, clear)
+    return promise
+  }, [acceptCustomerInfo, isCurrent, markUnavailable, userId])
 
   useEffect(() => {
-    if (!IS_REVENUECAT_NATIVE_PLATFORM || !isLoaded || !hasConfiguredRevenueCat) return
+    if (!IS_REVENUECAT_NATIVE_PLATFORM || isAuthLoading || !getRevenueCatApiKey()) return
 
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
-        void refreshCustomerInfo().catch(() => {
-          // Keep the last known entitlement until RevenueCat can be reached.
-        })
+        void refreshCustomerInfo().catch(() => {})
+        void refreshOfferings().catch(() => {})
       }
     })
 
     return () => subscription.remove()
-  }, [isLoaded, refreshCustomerInfo])
+  }, [isAuthLoading, refreshCustomerInfo, refreshOfferings])
 
   useEffect(() => {
-    if (!IS_REVENUECAT_NATIVE_PLATFORM || isAuthLoading) {
+    if (!isRevenueCatConfigured || isAuthLoading || !IS_REVENUECAT_NATIVE_PLATFORM) return
+    // originalAppUserId can be an alias. Read the current SDK identity instead
+    // of assigning listener payloads to an account, including after a retry.
+    const listener = () => {
+      if (isCurrent()) void refreshCustomerInfo().catch(() => {})
+    }
+    Purchases.addCustomerInfoUpdateListener(listener)
+    return () => { Purchases.removeCustomerInfoUpdateListener(listener) }
+  }, [isAuthLoading, isCurrent, isRevenueCatConfigured, refreshCustomerInfo])
+
+  useEffect(() => {
+    if (isAuthLoading) return
+    if (!IS_REVENUECAT_NATIVE_PLATFORM || !getRevenueCatApiKey()) {
+      void markUnavailable()
       return
     }
-
-    const apiKey = getRevenueCatApiKey()
-    if (!apiKey) {
-      return
-    }
-    const configuredApiKey = apiKey
-
     let isMounted = true
 
     async function configureRevenueCat() {
       try {
-        await Purchases.setLogLevel(LOG_LEVEL.WARN)
-
-        if (!hasConfiguredRevenueCat) {
-          Purchases.configure({
-            apiKey: configuredApiKey,
-            appUserID: user?.id ?? undefined,
-          })
-          hasConfiguredRevenueCat = true
-          activeUserIdRef.current = user?.id ?? null
-        }
-
-        const listener = (info: CustomerInfo) => {
-          if (!isMounted) return
-          setCustomerInfo(info)
-        }
-
-        listenerRef.current = listener
-        Purchases.addCustomerInfoUpdateListener(listener)
-
-        if (!isMounted) return
-        setIsRevenueCatConfigured(true)
+        const identity = await ensureRevenueCatIdentity(userId, () => isMounted && isCurrent())
+        if (!identity || !isMounted || !isCurrent()) return
+        setConfiguredScope({ isCurrent })
+        if (identity.customerInfo) await acceptCustomerInfo(identity.customerInfo)
+        if (!isMounted || !isCurrent()) return
+        // A missing price/offering must never discard CustomerInfo or delay
+        // entitlement availability. Neither attributes nor offerings gate it.
+        void refreshCustomerInfo().catch(() => {})
+        void refreshOfferings().catch(() => {})
       } catch {
-        if (!isMounted) return
-        setCustomerInfo(null)
-        setOfferings(null)
-        setCurrentOffering(null)
-        setIsLoaded(true)
+        if (isMounted) void markUnavailable()
       }
     }
 
@@ -318,69 +361,12 @@ export function SubscriptionProvider({
 
     return () => {
       isMounted = false
-      if (listenerRef.current) {
-        Purchases.removeCustomerInfoUpdateListener(listenerRef.current)
-        listenerRef.current = null
-      }
     }
-  }, [isAuthLoading, user?.id])
+  }, [acceptCustomerInfo, isAuthLoading, isCurrent, markUnavailable, refreshCustomerInfo, refreshOfferings, userId])
 
   useEffect(() => {
-    if (!IS_REVENUECAT_NATIVE_PLATFORM || !isRevenueCatConfigured || isAuthLoading) return
-
-    let isMounted = true
-    const syncId = ++identitySyncIdRef.current
-
-    async function syncRevenueCatIdentity() {
-      setIsLoaded(false)
-      try {
-        if (user?.id) {
-          if (activeUserIdRef.current !== user.id) {
-            // Reset only when replacing a known account. Logging out an
-            // anonymous customer first would strand a just-created purchase
-            // on that identity instead of associating it with this account.
-            if (activeUserIdRef.current) {
-              await Purchases.logOut()
-              if (!isMounted || syncId !== identitySyncIdRef.current) return
-            }
-            const loginResult = await Purchases.logIn(user.id)
-            if (!isMounted) return
-            setCustomerInfo(loginResult.customerInfo)
-            activeUserIdRef.current = user.id
-          }
-
-          await setRevenueCatSubscriberAttributes(user)
-        } else if (activeUserIdRef.current) {
-          const nextCustomerInfo = await Purchases.logOut()
-          if (!isMounted) return
-          setCustomerInfo(nextCustomerInfo)
-          activeUserIdRef.current = null
-        }
-
-        const [nextCustomerInfo, nextOfferings] = await Promise.all([
-          Purchases.getCustomerInfo(),
-          Purchases.getOfferings(),
-        ])
-        if (!isMounted || syncId !== identitySyncIdRef.current) return
-        setCustomerInfo(nextCustomerInfo)
-        setOfferings(nextOfferings)
-        setCurrentOffering(nextOfferings.current ?? null)
-      } catch {
-        if (!isMounted || syncId !== identitySyncIdRef.current) return
-        activeUserIdRef.current = null
-        setCustomerInfo(null)
-      } finally {
-        if (isMounted && syncId === identitySyncIdRef.current) {
-          setIsLoaded(true)
-        }
-      }
-    }
-
-    void syncRevenueCatIdentity()
-
-    return () => {
-      isMounted = false
-    }
+    if (!IS_REVENUECAT_NATIVE_PLATFORM || !isRevenueCatConfigured || !user || isAuthLoading) return
+    void setRevenueCatSubscriberAttributes(user)
   }, [isAuthLoading, isRevenueCatConfigured, user])
 
   const getPackageForBillingCycle = useCallback(
@@ -389,13 +375,12 @@ export function SubscriptionProvider({
   )
 
   const setUpgradeStatus = useCallback(async (nextStatus: UpgradeStatus) => {
-    setUpgradeStatusState(
-      nextStatus === 'running' || nextStatus === 'failed' ? nextStatus : 'idle'
-    )
-  }, [])
+    if (isCurrent()) setUpgradeState({ isCurrent, status: nextStatus === 'running' || nextStatus === 'failed' ? nextStatus : 'idle' })
+  }, [isCurrent])
 
   const purchasePackageForBillingCycle = useCallback(
     async (billingCycle: BillingCycle) => {
+      if (!isCurrent()) throw new Error('Your account changed. Please try again.')
       if (!IS_REVENUECAT_NATIVE_PLATFORM) throw createUnavailableError()
       if (!isRevenueCatConfigured) throw createUnconfiguredError()
 
@@ -406,53 +391,59 @@ export function SubscriptionProvider({
         )
       }
 
-      setUpgradeStatusState('running')
+      void setUpgradeStatus('running')
 
       try {
         const result = await Purchases.purchasePackage(pkg)
-        setCustomerInfo(result.customerInfo)
+        await acceptCustomerInfo(result.customerInfo)
+        if (!isCurrent()) throw new Error('Your account changed. Please try again.')
         return result.customerInfo
       } catch (error) {
         if (isAlreadyOwnedPurchaseError(error)) {
           try {
             const nextCustomerInfo = await Purchases.restorePurchases()
-            setCustomerInfo(nextCustomerInfo)
+            await acceptCustomerInfo(nextCustomerInfo)
+            if (!isCurrent()) throw new Error('Your account changed. Please try again.')
             return nextCustomerInfo
           } catch (restoreError) {
-            setUpgradeStatusState('failed')
+            void setUpgradeStatus('failed')
             throw restoreError
           }
         }
-        setUpgradeStatusState('failed')
+        void setUpgradeStatus('failed')
         throw error
       }
     },
-    [currentOffering, isRevenueCatConfigured]
+    [acceptCustomerInfo, currentOffering, isCurrent, isRevenueCatConfigured, setUpgradeStatus]
   )
 
   const restorePurchases = useCallback(async () => {
+    if (!isCurrent()) throw new Error('Your account changed. Please try again.')
     if (!IS_REVENUECAT_NATIVE_PLATFORM) throw createUnavailableError()
     if (!isRevenueCatConfigured) throw createUnconfiguredError()
 
-    setUpgradeStatusState('running')
+    void setUpgradeStatus('running')
 
     try {
       const nextCustomerInfo = await Purchases.restorePurchases()
-      setCustomerInfo(nextCustomerInfo)
-      setUpgradeStatusState('idle')
+      await acceptCustomerInfo(nextCustomerInfo)
+      if (!isCurrent()) throw new Error('Your account changed. Please try again.')
+      void setUpgradeStatus('idle')
       return nextCustomerInfo
     } catch (error) {
-      setUpgradeStatusState('failed')
+      await markUnavailable()
+      void setUpgradeStatus('failed')
       throw error
     }
-  }, [isRevenueCatConfigured])
+  }, [acceptCustomerInfo, isCurrent, isRevenueCatConfigured, markUnavailable, setUpgradeStatus])
 
   const presentPaywall = useCallback(
     async (options?: { offering?: PurchasesOffering | null }) => {
+      if (!isCurrent()) throw new Error('Your account changed. Please try again.')
       if (!IS_REVENUECAT_NATIVE_PLATFORM) throw createUnavailableError()
       if (!isRevenueCatConfigured) throw createUnconfiguredError()
 
-      setUpgradeStatusState('running')
+      void setUpgradeStatus('running')
 
       try {
         const result = await RevenueCatUI.presentPaywallIfNeeded({
@@ -460,38 +451,30 @@ export function SubscriptionProvider({
           offering: options?.offering ?? currentOffering ?? undefined,
           displayCloseButton: true,
         })
+        if (!isCurrent()) throw new Error('Your account changed. Please try again.')
 
-        await Promise.allSettled([refreshCustomerInfo(), refreshOfferings()])
-        setUpgradeStatusState('idle')
+        void refreshOfferings().catch(() => {})
+        await refreshCustomerInfo().catch(() => null)
+        void setUpgradeStatus('idle')
         return result
       } catch (error) {
-        setUpgradeStatusState('failed')
+        void setUpgradeStatus('failed')
         throw error
       }
     },
-    [currentOffering, isRevenueCatConfigured, refreshCustomerInfo, refreshOfferings]
+    [currentOffering, isCurrent, isRevenueCatConfigured, refreshCustomerInfo, refreshOfferings, setUpgradeStatus]
   )
 
   const presentCustomerCenter = useCallback(async () => {
+    if (!isCurrent()) throw new Error('Your account changed. Please try again.')
     if (!IS_REVENUECAT_NATIVE_PLATFORM) throw createUnavailableError()
     if (!isRevenueCatConfigured) throw createUnconfiguredError()
 
     await RevenueCatUI.presentCustomerCenter()
-  }, [isRevenueCatConfigured])
+  }, [isCurrent, isRevenueCatConfigured])
 
   const activeEntitlement = getActiveEntitlement(customerInfo)
-  const plan: Plan = activeEntitlement ? 'premium' : 'free'
   const billingCycle = inferBillingCycle(customerInfo, currentOffering)
-
-  const setPlan = useCallback(async (nextPlan: Plan) => {
-    if (!user?.id) return
-    await AsyncStorage.setItem(`${PLAN_KEY_PREFIX}${user.id}`, nextPlan)
-  }, [user])
-
-  useEffect(() => {
-    if (!isLoaded || !user?.id) return
-    void AsyncStorage.setItem(`${PLAN_KEY_PREFIX}${user.id}`, plan)
-  }, [isLoaded, plan, user])
 
   const value = useMemo(
     () => ({
@@ -499,6 +482,7 @@ export function SubscriptionProvider({
       billingCycle,
       upgradeStatus,
       isLoaded,
+      verificationStatus,
       recipesCount: 0,
       maxFreeRecipes,
       customerInfo,
@@ -523,6 +507,7 @@ export function SubscriptionProvider({
       customerInfo,
       getPackageForBillingCycle,
       isLoaded,
+      verificationStatus,
       maxFreeRecipes,
       offerings,
       plan,

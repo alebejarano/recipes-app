@@ -64,7 +64,7 @@ type LocalRecipeRow = {
   owner_user_id: string | null
   cloud_id: string | null
   dirty: number
-  version: number
+  version: number | null
   last_synced_at: string | null
 }
 
@@ -77,6 +77,7 @@ type LocalRecipeFoldersRow = {
 
 export type LocalRecipeSyncRow = {
   id: string
+  version: number
   ownerUserId: string | null
   cloudId?: string | null
   title: string
@@ -384,8 +385,12 @@ export async function getLocalRecipeByIdOrCloudId(id: string): Promise<LocalReci
 
 export async function createLocalRecipe(
   values: RecipeFormSubmitValues,
-  options?: { plan?: ImportPlan }
+  options?: { plan?: ImportPlan; ownerUserId?: string | null }
 ): Promise<LocalRecipe> {
+  const ownerUserId = getActiveLocalDataOwner()
+  if (options?.ownerUserId !== undefined && options.ownerUserId !== ownerUserId) {
+    throw new Error('Your account changed. Please try again.')
+  }
   await ensureLocalSqliteMigrationReady()
   const plan = options?.plan ?? 'free'
 
@@ -429,13 +434,14 @@ export async function createLocalRecipe(
     created_at: now,
     updated_at: now,
     deleted_at: null,
-    owner_user_id: getActiveLocalDataOwner(),
+    owner_user_id: ownerUserId,
     cloud_id: null,
     dirty: 1,
     version: 1,
     last_synced_at: null,
   }
 
+  if (getActiveLocalDataOwner() !== ownerUserId) throw new Error('Your account changed. Please try again.')
   await runSqlAsync(
     `INSERT INTO local_recipes
       (
@@ -484,7 +490,6 @@ export async function updateLocalRecipe(
   const localId = existing.id
 
   const updatedAt = new Date().toISOString()
-  const nextVersion = (existing.version ?? 1) + 1
   const resolvedImageUrl = await resolveLocalRecipeImageUrl({
     imageUrl: values.imageUrl ?? null,
   })
@@ -514,7 +519,7 @@ export async function updateLocalRecipe(
         servings = ?,
         updated_at = ?,
         dirty = ?,
-        version = ?
+        version = COALESCE(version, 1) + 1
       WHERE id = ?;`,
     [
       values.title,
@@ -538,7 +543,6 @@ export async function updateLocalRecipe(
       values.servings ?? null,
       updatedAt,
       1,
-      nextVersion,
       localId,
     ]
   )
@@ -568,9 +572,9 @@ export async function deleteLocalRecipe(id: string): Promise<void> {
     const now = new Date().toISOString()
     await runSqlAsync(
       `UPDATE local_recipes
-        SET deleted_at = ?, updated_at = ?, dirty = ?, version = ?
+        SET deleted_at = ?, updated_at = ?, dirty = ?, version = COALESCE(version, 1) + 1
         WHERE id = ?;`,
-      [now, now, 1, (existing.version ?? 1) + 1, localId]
+      [now, now, 1, localId]
     )
   } else {
     await runSqlAsync('DELETE FROM local_recipes WHERE id = ?;', [localId])
@@ -582,6 +586,7 @@ export async function deleteLocalRecipe(id: string): Promise<void> {
 function toSyncRow(row: LocalRecipeRow): LocalRecipeSyncRow {
   return {
     id: row.id,
+    version: row.version ?? 1,
     ownerUserId: row.owner_user_id ?? null,
     cloudId: row.cloud_id ?? null,
     title: row.title,
@@ -631,14 +636,20 @@ export async function markLocalRecipeSynced(params: {
   localId: string
   ownerUserId: string
   cloudId: string
+  uploadedVersion: number
 }) {
   await ensureLocalSqliteMigrationReady()
   const now = new Date().toISOString()
+  // Keep the new cloud mapping even if the row advanced, so the next pass
+  // updates/deletes that record. Only the uploaded active version is clean;
+  // acknowledgements never reset tombstones or local edit timestamps.
   await runSqlAsync(
     `UPDATE local_recipes
-      SET owner_user_id = ?, cloud_id = ?, dirty = ?, deleted_at = ?, last_synced_at = ?, updated_at = ?
-      WHERE id = ?;`,
-    [params.ownerUserId, params.cloudId, 0, null, now, now, params.localId]
+      SET cloud_id = ?,
+          dirty = CASE WHEN COALESCE(version, 1) = ? AND deleted_at IS NULL THEN 0 ELSE dirty END,
+          last_synced_at = CASE WHEN COALESCE(version, 1) = ? AND deleted_at IS NULL THEN ? ELSE last_synced_at END
+      WHERE id = ? AND owner_user_id = ? AND (cloud_id IS NULL OR cloud_id = ?);`,
+    [params.cloudId, params.uploadedVersion, params.uploadedVersion, now, params.localId, params.ownerUserId, params.cloudId]
   )
 }
 
@@ -720,7 +731,8 @@ export async function mergeCloudRecipesIntoLocal(params: {
             cloud_id = ?,
             dirty = ?,
             last_synced_at = ?
-          WHERE id = ?;`,
+          WHERE id = ? AND owner_user_id = ? AND COALESCE(version, 1) = ?
+            AND COALESCE(dirty, 0) = 0 AND deleted_at IS NULL;`,
         [
           cloudRecipe.title,
           cloudRecipe.subtitle ?? null,
@@ -742,6 +754,8 @@ export async function mergeCloudRecipesIntoLocal(params: {
           0,
           now,
           existing.id,
+          ownerUserId,
+          existing.version ?? 1,
         ]
       )
       byCloudId.set(cloudRecipe.id, existing)
@@ -778,7 +792,9 @@ export async function mergeCloudRecipesIntoLocal(params: {
           cloud_id = excluded.cloud_id,
           dirty = excluded.dirty,
           last_synced_at = excluded.last_synced_at
-        WHERE local_recipes.dirty IS NULL OR local_recipes.dirty != 1;`,
+        WHERE COALESCE(local_recipes.dirty, 0) = 0
+          AND local_recipes.deleted_at IS NULL
+          AND local_recipes.owner_user_id = excluded.owner_user_id;`,
       [
         localId,
         cloudRecipe.title,
@@ -815,15 +831,28 @@ export async function mergeCloudRecipesIntoLocal(params: {
     if (!existing.cloud_id) continue
     if (existing.dirty === 1) continue
     if (!cloudIds.has(existing.cloud_id)) {
-      await runSqlAsync('DELETE FROM local_recipes WHERE id = ?;', [existing.id])
-      await deleteRecipePdfAttachmentsForRecipe(existing.id)
+      const result = await runSqlAsync(
+        `DELETE FROM local_recipes WHERE id = ? AND owner_user_id = ?
+          AND COALESCE(version, 1) = ? AND COALESCE(dirty, 0) = 0 AND deleted_at IS NULL;`,
+        [existing.id, ownerUserId, existing.version ?? 1]
+      )
+      if (result.changes > 0) await deleteRecipePdfAttachmentsForRecipe(existing.id)
     }
   }
 }
 
-export async function purgeLocalRecipeRow(localId: string) {
+export async function purgeLocalRecipeRow(params: {
+  localId: string
+  ownerUserId: string
+  cloudId: string | null
+  uploadedVersion: number
+}) {
   await ensureLocalSqliteMigrationReady()
-  await runSqlAsync('DELETE FROM local_recipes WHERE id = ?;', [localId])
+  await runSqlAsync(
+    `DELETE FROM local_recipes WHERE id = ? AND owner_user_id = ? AND cloud_id IS ?
+      AND COALESCE(version, 1) = ? AND deleted_at IS NOT NULL;`,
+    [params.localId, params.ownerUserId, params.cloudId, params.uploadedVersion]
+  )
 }
 
 export async function removeFolderFromLocalRecipesByName(folderName: string): Promise<number> {
@@ -852,9 +881,9 @@ export async function removeFolderFromLocalRecipesByName(folderName: string): Pr
 
     statements.push({
       sql: `UPDATE local_recipes
-            SET folders_json = ?, updated_at = ?, dirty = ?, version = ?
+            SET folders_json = ?, updated_at = ?, dirty = ?, version = COALESCE(version, 1) + 1
             WHERE id = ?;`,
-      params: [JSON.stringify(nextFolders), now, 1, (row.version ?? 1) + 1, row.id],
+      params: [JSON.stringify(nextFolders), now, 1, row.id],
     })
   }
 
@@ -926,9 +955,9 @@ export async function renameFolderInLocalRecipesByName(input: {
 
     statements.push({
       sql: `UPDATE local_recipes
-            SET folders_json = ?, updated_at = ?, dirty = ?, version = ?
+            SET folders_json = ?, updated_at = ?, dirty = ?, version = COALESCE(version, 1) + 1
             WHERE id = ?;`,
-      params: [JSON.stringify(nextFolders), now, 1, (row.version ?? 1) + 1, row.id],
+      params: [JSON.stringify(nextFolders), now, 1, row.id],
     })
   }
 

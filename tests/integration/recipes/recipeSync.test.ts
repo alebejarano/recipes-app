@@ -32,6 +32,7 @@ jest.mock('@/lib/productionLogger', () => ({
 
 jest.mock('@/features/recipes/api/recipesRepo', () => ({
     createRecipe: jest.fn(),
+    cancelRecipeCreation: jest.fn(),
     deleteRecipeById: jest.fn(),
     ensureCloudRecipeImageUrl: jest.fn(async (uri: string | null) => uri),
     listRecipes: jest.fn(),
@@ -69,6 +70,7 @@ const mockMerge = mergeCloudRecipesIntoLocal as jest.Mock;
 
 const baseRow = {
     id: 'local-1',
+    version: 1,
     ownerUserId: 'user-1',
     cloudId: null as string | null,
     title: 'Pasta',
@@ -94,7 +96,7 @@ describe('recipe sync', () => {
         mockImageRepairRows.mockResolvedValue([]);
         mockListCloud.mockResolvedValue([]);
         mockMerge.mockResolvedValue(undefined);
-        mockCreate.mockResolvedValue({ id: 'cloud-1' });
+        mockCreate.mockResolvedValue({ id: 'cloud-1', creationVersion: 1 });
         mockUpdate.mockResolvedValue(undefined);
         mockDelete.mockResolvedValue(undefined);
     });
@@ -109,6 +111,7 @@ describe('recipe sync', () => {
         await triggerRecipeSync();
 
         expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
+            clientId: 'local-1', clientVersion: 1, ownerUserId: 'user-1',
             title: 'Pasta',
             ingredients: [{ kind: 'ingredient', name: 'Pasta', quantity: '', unit: '', notes: '' }],
             steps: ['Boil water', 'Add pasta'],
@@ -119,6 +122,7 @@ describe('recipe sync', () => {
             localId: 'local-1',
             ownerUserId: 'user-1',
             cloudId: 'cloud-1',
+            uploadedVersion: 1,
         });
     });
 
@@ -133,6 +137,7 @@ describe('recipe sync', () => {
             localId: 'local-1',
             ownerUserId: 'user-1',
             cloudId: 'cloud-1',
+            uploadedVersion: 1,
         });
     });
 
@@ -142,7 +147,7 @@ describe('recipe sync', () => {
         await triggerRecipeSync();
 
         expect(mockDelete).toHaveBeenCalledWith('cloud-1');
-        expect(mockPurge).toHaveBeenCalledWith('local-1');
+        expect(mockPurge).toHaveBeenCalledWith({ localId: 'local-1', ownerUserId: 'user-1', cloudId: 'cloud-1', uploadedVersion: 1 });
         expect(mockCreate).not.toHaveBeenCalled();
     });
 
@@ -158,8 +163,8 @@ describe('recipe sync', () => {
     });
 
     it('deduplicates concurrent sync triggers', async () => {
-        mockDirtyRows.mockResolvedValue([baseRow]);
-        let resolveCreate: ((value: { id: string }) => void) | undefined;
+        mockDirtyRows.mockResolvedValueOnce([baseRow]).mockResolvedValue([]);
+        let resolveCreate: ((value: { id: string; creationVersion: number }) => void) | undefined;
         mockCreate.mockImplementation(() => new Promise((resolve) => { resolveCreate = resolve; }));
 
         const first = triggerRecipeSync();
@@ -167,7 +172,7 @@ describe('recipe sync', () => {
         expect(first).toBe(second);
 
         await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
-        resolveCreate?.({ id: 'cloud-1' });
+        resolveCreate?.({ id: 'cloud-1', creationVersion: 1 });
         await first;
 
         expect(mockCreate).toHaveBeenCalledTimes(1);

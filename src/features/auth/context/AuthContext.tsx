@@ -1,7 +1,8 @@
 // features/auth/context/AuthContext.tsx
 
-import { supabase } from '@/lib/supabase'
+import { getPersistedSessionUser, supabase } from '@/lib/supabase'
 import type { AuthResponse, Session, User } from '@supabase/supabase-js'
+import { isAuthRetryableFetchError } from '@supabase/supabase-js'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useQueryClient } from '@tanstack/react-query'
 import * as Linking from 'expo-linking'
@@ -101,7 +102,7 @@ async function clearCachedLocalAccountUser() {
 
 function isOfflineError(error: unknown) {
   const category = getErrorCategory(error)
-  return category === 'network' || category === 'timeout'
+  return isAuthRetryableFetchError(error) || category === 'network' || category === 'timeout'
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -111,8 +112,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pendingEmailRef = useRef<string | null>(null)
   const handledAuthUrlsRef = useRef(new Set<string>())
   const queryOwnerRef = useRef<string | null | undefined>(undefined)
+  const authRevisionRef = useRef(0)
+  const identityWriteRef = useRef(Promise.resolve())
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+
+  const applyAuthState = useCallback((nextSession: Session | null, localUser: User | null = null) => {
+    authRevisionRef.current += 1
+    const nextUser = nextSession?.user ?? localUser
+    if (getActiveLocalDataOwner() !== (nextUser?.id ?? null)) {
+      setActiveLocalDataOwner(nextUser?.id)
+      useShoppingListStore.getState().resetForAccountChange()
+    }
+    setSession(nextSession)
+    setOfflineUser(nextSession ? null : localUser)
+    setIsLoading(false)
+
+    // Keep writes in transition order: an older sign-in must never finish
+    // caching its identity after a newer sign-out has removed it.
+    if (nextSession?.user) {
+      identityWriteRef.current = identityWriteRef.current.then(() => cacheLocalAccountUser(nextSession.user))
+    } else if (!nextUser) {
+      identityWriteRef.current = identityWriteRef.current.then(() => clearCachedLocalAccountUser())
+    }
+  }, [])
 
   const refreshClaimedLocalData = useCallback(() => {
     useShoppingListStore.getState().resetForAccountChange()
@@ -136,68 +159,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let isMounted = true
+    const initialRevision = authRevisionRef.current
 
-    // Restore an existing session (persisted via SecureStore in the Supabase
-    // client config). If its refresh needs the network, retain the last known
-    // account identity so local, account-scoped data never becomes Guest data.
-    supabase.auth
-      .getSession()
-      .then(async ({ data, error }) => {
-        if (!isMounted) return
+    async function restoreAccount() {
+      // Reading local identity must precede getSession(): the latter can wait
+      // for an expired token to refresh. This identity grants only access to
+      // account-scoped local data; it is never a substitute for credentials.
+      const cachedUser = (await getCachedLocalAccountUser()) ?? (await getPersistedSessionUser())
+      if (!isMounted || authRevisionRef.current !== initialRevision) return
+      if (cachedUser) applyAuthState(null, cachedUser)
+      else setIsLoading(false)
 
+      const recoveryRevision = authRevisionRef.current
+      try {
+        const { data, error } = await supabase.auth.getSession()
+        if (!isMounted || authRevisionRef.current !== recoveryRevision) return
         const nextSession = data.session ?? null
-        const nextOfflineUser = !nextSession && error && isOfflineError(error)
-          ? await getCachedLocalAccountUser()
-          : null
-        if (!isMounted) return
-
-        if (nextSession?.user) {
-          void cacheLocalAccountUser(nextSession.user)
-        } else if (!nextOfflineUser) {
-          void clearCachedLocalAccountUser()
-        }
-
-        setActiveLocalDataOwner(nextSession?.user.id ?? nextOfflineUser?.id)
-        useShoppingListStore.getState().resetForAccountChange()
-        setSession(nextSession)
-        setOfflineUser(nextOfflineUser)
-
-        setIsLoading(false)
-      })
-      .catch(async (error) => {
-        if (!isMounted) return
-
-        const nextOfflineUser = isOfflineError(error)
-          ? await getCachedLocalAccountUser()
-          : null
-        if (!isMounted) return
-
-        setActiveLocalDataOwner(nextOfflineUser?.id)
-        useShoppingListStore.getState().resetForAccountChange()
-        setSession(null)
-        setOfflineUser(nextOfflineUser)
-        setIsLoading(false)
-      })
+        applyAuthState(nextSession, !nextSession && error && isOfflineError(error) ? cachedUser : null)
+      } catch (error) {
+        if (!isMounted || authRevisionRef.current !== recoveryRevision) return
+        applyAuthState(null, isOfflineError(error) ? cachedUser : null)
+      }
+    }
 
     // Listen for auth changes (sign-in, sign-out, token refresh)
     const { data: sub } = supabase.auth.onAuthStateChange((event, newSession) => {
+      if (!isMounted) return
+      // INITIAL_SESSION(null) also occurs when refresh fails offline. The
+      // explicit recovery owns that result and its errors; a delayed initial
+      // snapshot must never discard offline identity or overwrite a login.
+      if (event === 'INITIAL_SESSION') return
       if (newSession?.user) {
-        void cacheLocalAccountUser(newSession.user)
+        applyAuthState(newSession)
       } else if (event === 'SIGNED_OUT') {
-        void clearCachedLocalAccountUser()
+        applyAuthState(null)
       }
-
-      setActiveLocalDataOwner(newSession?.user.id)
-      useShoppingListStore.getState().resetForAccountChange()
-      setSession(newSession)
-      setOfflineUser(null)
     })
+
+    void restoreAccount()
 
     return () => {
       isMounted = false
       sub.subscription.unsubscribe()
     }
-  }, [])
+  }, [applyAuthState])
 
   useEffect(() => {
     const pendingEmail = normalizeEmail(session?.user?.new_email ?? '')
@@ -277,11 +282,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (authLinkParams.code) {
-      const { error } = await supabase.auth.exchangeCodeForSession(authLinkParams.code)
+      const { data, error } = await supabase.auth.exchangeCodeForSession(authLinkParams.code)
       if (error) {
         await handleFailedEmailChangeConfirmation()
         return
       }
+      if (data?.session) applyAuthState(data.session)
 
       await syncConfirmedEmailChange()
       router.replace(isPasswordRecovery ? '/(public)/update-password' : '/(auth)/(tabs)')
@@ -291,7 +297,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const authSession = getAuthLinkSessionFromUrl(url)
     if (!authSession) return
 
-    const { error } = await supabase.auth.setSession({
+    const { data, error } = await supabase.auth.setSession({
       access_token: authSession.accessToken,
       refresh_token: authSession.refreshToken,
     })
@@ -300,10 +306,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await handleFailedEmailChangeConfirmation()
       return
     }
+    if (data?.session) applyAuthState(data.session)
 
     await syncConfirmedEmailChange()
     router.replace(isPasswordRecovery ? '/(public)/update-password' : '/(auth)/(tabs)')
-  }, [session, t])
+  }, [applyAuthState, session, t])
 
   useEffect(() => {
     void Linking.getInitialURL()
@@ -352,7 +359,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })
   }, [claimPendingGuestData, offlineUser?.id, queryClient, refreshClaimedLocalData, session?.user?.id])
 
-  const login = async (email: string, password: string) => {
+  const login = useCallback(async (email: string, password: string) => {
     const { data, error } = await supabase.auth.signInWithPassword({ email, password })
     if (error) throw error
     if (!data.session) throw new Error('Unable to start a signed-in session.')
@@ -360,10 +367,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // The auth subscription also receives SIGNED_IN, but it can run after the
     // login screen navigates to the protected route. Set the returned session
     // first so the route guard never briefly treats a valid sign-in as Guest.
-    setActiveLocalDataOwner(data.session.user.id)
-    setSession(data.session)
-    setOfflineUser(null)
-  }
+    applyAuthState(data.session)
+  }, [applyAuthState])
 
   /**
    * Returns Supabase's auth response data so the UI can decide what to do next:
@@ -381,6 +386,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       password,
     })
     if (error) throw error
+
+    if (data.session) applyAuthState(data.session)
 
     // With email confirmation enabled, Supabase intentionally returns a
     // sessionless user with no identities when the email is already
@@ -418,7 +425,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
     return { ...data, existingAccount }
-  }, [claimPendingGuestData])
+  }, [applyAuthState, claimPendingGuestData])
 
   const resendEmailConfirmation = useCallback(async (email: string) => {
     const normalized = normalizeEmail(email)
@@ -446,8 +453,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (error) throw error
     if (!data.session) throw new Error('Unable to verify the confirmation code.')
 
-    setSession(data.session)
-  }, [])
+    applyAuthState(data.session)
+  }, [applyAuthState])
 
   const resendEmailChangeConfirmation = useCallback(async (email: string) => {
     const normalized = normalizeEmail(email)
@@ -561,8 +568,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (error) throw error
     if (!data.session) throw new Error('Unable to verify the reset code.')
 
-    setSession(data.session)
-  }, [])
+    applyAuthState(data.session)
+  }, [applyAuthState])
 
   const updatePassword = useCallback(async (password: string) => {
     const trimmed = password.trim()
@@ -609,13 +616,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [session?.user?.email]
   )
 
-  const logout = async () => {
-    // Local sign-out must work without reception and must opt out of the
-    // offline-account fallback immediately.
+  const logout = useCallback(async () => {
     const { error } = await supabase.auth.signOut({ scope: 'local' })
     if (error) throw error
-    await clearCachedLocalAccountUser()
-  }
+    // Do not rely on an auth event arriving before the caller navigates.
+    // Invalidate pending startup work and drain older identity writes too.
+    applyAuthState(null)
+    await identityWriteRef.current
+  }, [applyAuthState])
 
   const deleteAccount = useCallback(async () => {
     // Refresh first so invoke() sends a fresh access token.
@@ -661,11 +669,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Delete account request failed.')
     }
 
-    setSession(null)
-    setOfflineUser(null)
-    await clearCachedLocalAccountUser()
+    applyAuthState(null)
+    await identityWriteRef.current
     await supabase.auth.signOut({ scope: 'local' })
-  }, [])
+  }, [applyAuthState])
 
   const user = session?.user ?? offlineUser
 
@@ -695,6 +702,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       session,
       user,
       isLoading,
+      login,
+      logout,
       register,
       resendEmailConfirmation,
       verifySignupCode,

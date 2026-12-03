@@ -29,19 +29,23 @@ const StorageStrategyContext = createContext<StorageStrategyContextValue>({
 })
 
 export function StorageStrategyProvider({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth()
+  const { user, session, isLoading: isAuthLoading } = useAuth()
   const { isLoaded, plan, upgradeStatus } = useContext(SubscriptionContext)
 
   const value = useMemo<StorageStrategyContextValue>(() => {
     const isAuthenticated = Boolean(user)
     const isPremium = isAuthenticated && plan === 'premium'
+    // A cached account identity can open its local library immediately. It
+    // must not enable cloud access or wait on billing network requests while
+    // Supabase is still recovering the session.
+    const isLocalAccount = isAuthenticated && !session
     // A failed migration means some local assets are queued for retry, not
     // that an already-Premium account should lose access to its cloud data.
     // Pending documents are merged into cloud lists by the document hooks.
     const shouldKeepUsingLocalData = upgradeStatus === 'running'
     const strategy: StorageStrategy = !isAuthenticated
       ? 'anonymous-local'
-      : isPremium && !shouldKeepUsingLocalData
+      : isPremium && !isLocalAccount && !shouldKeepUsingLocalData
         ? 'cloud-sync-offline-cache'
         : 'account-local-migratable'
 
@@ -50,11 +54,13 @@ export function StorageStrategyProvider({ children }: { children: React.ReactNod
       isAnonymous: !isAuthenticated,
       isAuthenticated,
       isPremium,
-      isLoaded,
+      // Subscription readiness now waits only for local entitlement hydration,
+      // so cached Premium content is never filtered as Free during startup.
+      isLoaded: !isAuthLoading && isLoaded,
       localFirst: strategy !== 'cloud-sync-offline-cache',
       cloudSyncEnabled: strategy === 'cloud-sync-offline-cache',
     }
-  }, [isLoaded, plan, upgradeStatus, user])
+  }, [isAuthLoading, isLoaded, plan, session, upgradeStatus, user])
 
   return <StorageStrategyContext.Provider value={value}>{children}</StorageStrategyContext.Provider>
 }

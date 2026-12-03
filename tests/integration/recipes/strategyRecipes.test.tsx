@@ -58,13 +58,13 @@ describe('cloud-sync recipe strategy', () => {
 
     afterEach(() => jest.clearAllMocks());
 
-    it('falls back to local create when the cloud is unreachable', async () => {
-        mockCloudCreate.mockRejectedValue(new Error('Network request failed'));
-        mockLocalCreate.mockResolvedValue({ id: 'local-1' });
+    it('delegates creation to the durable creation hook', async () => {
+        mockCloudCreate.mockResolvedValue({ id: 'local-1' });
         const { result } = await renderHook(() => useStrategyCreateRecipe());
 
         await expect(result.current.mutateAsync({ title: 'Pasta' } as never)).resolves.toEqual({ id: 'local-1' });
-        expect(mockLocalCreate).toHaveBeenCalledTimes(1);
+        expect(mockCloudCreate).toHaveBeenCalledTimes(1);
+        expect(mockLocalCreate).not.toHaveBeenCalled();
     });
 
     it('falls back to local update when the cloud times out', async () => {
@@ -87,10 +87,10 @@ describe('cloud-sync recipe strategy', () => {
 
     it('does not hide non-network cloud errors behind local fallback', async () => {
         const error = new Error('Permission denied');
-        mockCloudCreate.mockRejectedValue(error);
-        const { result } = await renderHook(() => useStrategyCreateRecipe());
+        mockCloudUpdate.mockRejectedValue(error);
+        const { result } = await renderHook(() => useStrategyUpdateRecipe('cloud-1'));
 
         await expect(result.current.mutateAsync({ title: 'Pasta' } as never)).rejects.toBe(error);
-        expect(mockLocalCreate).not.toHaveBeenCalled();
+        expect(mockLocalUpdate).not.toHaveBeenCalled();
     });
 });

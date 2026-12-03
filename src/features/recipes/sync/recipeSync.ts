@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import type { CreateRecipeInput } from '@/features/recipes/api/recipesRepo'
 import {
   createRecipe,
+  cancelRecipeCreation,
   deleteRecipeById,
   ensureCloudRecipeImageUrl,
   listRecipes,
@@ -39,6 +40,7 @@ import { supabase } from '@/lib/supabase'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
 
 let syncInFlight: Promise<void> | null = null
+let syncRequested = false
 const PLAN_KEY_PREFIX = 'subscription:plan:user:'
 
 async function hasPremiumSyncAccess(userId: string) {
@@ -94,6 +96,9 @@ function inferImportMimeType(fileName: string) {
 
 async function toCreateOrUpdateInput(row: LocalRecipeSyncRow): Promise<CreateRecipeInput> {
   return {
+    clientId: row.id,
+    clientVersion: row.version,
+    ownerUserId: row.ownerUserId ?? '',
     title: row.title,
     subtitle: row.subtitle,
     description: row.description,
@@ -326,8 +331,17 @@ async function runRecipeSync() {
           } catch (deleteError) {
             if (!isDeleteAlreadyAppliedError(deleteError)) throw deleteError
           }
+        } else {
+          // A previous create may have committed even though its response
+          // never arrived. Cancel the durable identity before purging locally.
+          await cancelRecipeCreation(row.id, userId)
         }
-        await purgeLocalRecipeRow(row.id)
+        await purgeLocalRecipeRow({
+          localId: row.id,
+          ownerUserId: userId,
+          cloudId: row.cloudId ?? null,
+          uploadedVersion: row.version,
+        })
         recipeSyncSuccessCount += 1
         continue
       }
@@ -339,6 +353,7 @@ async function runRecipeSync() {
           localId: row.id,
           ownerUserId: userId,
           cloudId: row.cloudId,
+          uploadedVersion: row.version,
         })
         recipeSyncSuccessCount += 1
       } else {
@@ -347,7 +362,9 @@ async function runRecipeSync() {
           localId: row.id,
           ownerUserId: userId,
           cloudId: created.id,
+          uploadedVersion: Math.min(row.version, created.creationVersion),
         })
+        if (created.creationVersion < row.version) syncRequested = true
         recipeSyncSuccessCount += 1
       }
     } catch (rowError) {
@@ -437,27 +454,27 @@ async function runRecipeSync() {
 }
 
 export function triggerRecipeSync() {
+  syncRequested = true
   if (syncInFlight) return syncInFlight
 
-  syncInFlight = runRecipeSync()
-    .catch((error) => {
-      if (isConnectivityError(error)) {
-        logOperationalEvent('sync_retry_failed', {
-          operation: 'sync_recipes',
-          entity: 'recipe',
-          category: getErrorCategory(error),
+  syncInFlight = (async () => {
+    try {
+      // Saves made while a request is in flight need a new snapshot after
+      // its acknowledgement. Share the promise, but retain that sync request.
+      do {
+        syncRequested = false
+        await runRecipeSync().catch((error) => {
+          logOperationalEvent('sync_retry_failed', {
+            operation: 'sync_recipes',
+            entity: 'recipe',
+            category: getErrorCategory(error),
+          })
         })
-        return
-      }
-      logOperationalEvent('sync_retry_failed', {
-        operation: 'sync_recipes',
-        entity: 'recipe',
-        category: getErrorCategory(error),
-      })
-    })
-    .finally(() => {
+      } while (syncRequested)
+    } finally {
       syncInFlight = null
-    })
+    }
+  })()
 
   return syncInFlight
 }

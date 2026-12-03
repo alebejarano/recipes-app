@@ -12,6 +12,7 @@ import { supabase } from '@/lib/supabase'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
 
 let syncInFlight: Promise<void> | null = null
+let syncRequested = false
 const PLAN_KEY_PREFIX = 'subscription:plan:user:'
 
 async function hasPremiumSyncAccess(userId: string) {
@@ -87,7 +88,12 @@ async function runNoteSync() {
             if (!isDeleteAlreadyAppliedError(deleteError)) throw deleteError
           }
         }
-        await purgeLocalNoteRow(row.id)
+        await purgeLocalNoteRow({
+          localId: row.id,
+          ownerUserId: userId,
+          cloudId: row.cloudId,
+          uploadedVersion: row.version,
+        })
         noteSyncSuccessCount += 1
         continue
       }
@@ -99,6 +105,7 @@ async function runNoteSync() {
           localId: row.id,
           ownerUserId: userId,
           cloudId: row.cloudId,
+          uploadedVersion: row.version,
         })
         noteSyncSuccessCount += 1
       } else {
@@ -107,6 +114,7 @@ async function runNoteSync() {
           localId: row.id,
           ownerUserId: userId,
           cloudId: created.id,
+          uploadedVersion: row.version,
         })
         noteSyncSuccessCount += 1
       }
@@ -152,19 +160,25 @@ async function runNoteSync() {
 }
 
 export function triggerNoteSync() {
+  syncRequested = true
   if (syncInFlight) return syncInFlight
 
-  syncInFlight = runNoteSync()
-    .catch((error) => {
-      logOperationalEvent('sync_retry_failed', {
-        operation: 'sync_notes',
-        entity: 'note',
-        category: getErrorCategory(error),
-      })
-    })
-    .finally(() => {
+  syncInFlight = (async () => {
+    try {
+      do {
+        syncRequested = false
+        await runNoteSync().catch((error) => {
+          logOperationalEvent('sync_retry_failed', {
+            operation: 'sync_notes',
+            entity: 'note',
+            category: getErrorCategory(error),
+          })
+        })
+      } while (syncRequested)
+    } finally {
       syncInFlight = null
-    })
+    }
+  })()
 
   return syncInFlight
 }

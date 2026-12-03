@@ -2,6 +2,7 @@ import { fetch as expoFetch } from 'expo/fetch'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+export const AUTH_REQUEST_TIMEOUT_MS = 8_000
 export const FILE_READ_TIMEOUT_MS = 30_000
 export const UPLOAD_REQUEST_TIMEOUT_MS = 60_000
 

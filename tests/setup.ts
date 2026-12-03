@@ -15,9 +15,13 @@ jest.mock('react-native-purchases', () => ({
   __esModule: true,
   default: {
     configure: jest.fn(),
+    isConfigured: jest.fn(),
+    getAppUserID: jest.fn(),
+    isAnonymous: jest.fn(),
     getCustomerInfo: jest.fn(),
     getOfferings: jest.fn(),
     addCustomerInfoUpdateListener: jest.fn(() => jest.fn()),
+    removeCustomerInfoUpdateListener: jest.fn(),
     logIn: jest.fn(),
     logOut: jest.fn(),
     purchasePackage: jest.fn(),

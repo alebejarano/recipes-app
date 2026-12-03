@@ -333,7 +333,13 @@ async function dedupeLocalRowsByCloudId(params: {
 
     for (const row of rows) {
       if (row.id === keeper) continue
-      await runSqlAsync(`DELETE FROM ${params.table} WHERE id = ?;`, [row.id])
+      // A duplicate mirror can have acquired an edit or tombstone while the
+      // migration was in flight. Never discard pending local changes here.
+      await runSqlAsync(
+        `DELETE FROM ${params.table} WHERE id = ? AND owner_user_id = ?
+          AND COALESCE(dirty, 0) = 0 AND deleted_at IS NULL;`,
+        [row.id, params.ownerUserId]
+      )
     }
   }
 }
@@ -341,6 +347,7 @@ async function dedupeLocalRowsByCloudId(params: {
 async function reconcileUpgradeCanonicalMappings(params: {
   userId: string
   responseData: UpgradeInvokeResponse | null
+  uploadedEntities: PremiumUpgradeSyncPayload['entities']
 }) {
   const canonical = params.responseData?.canonical
   if (!canonical) return
@@ -348,15 +355,20 @@ async function reconcileUpgradeCanonicalMappings(params: {
   const preferredRecipeByCloudId = new Map<string, string>()
   const preferredNoteByCloudId = new Map<string, string>()
   const preferredFolderByCloudId = new Map<string, string>()
+  const recipeVersions = new Map(params.uploadedEntities.recipes.map((row) => [row.localId, row.version]))
+  const noteVersions = new Map(params.uploadedEntities.notes.map((row) => [row.localId, row.version]))
 
   for (const item of canonical.recipes ?? []) {
     const cloudId = typeof item.id === 'string' ? item.id : ''
     const localId = readCanonicalClientId(item)
     if (!cloudId || !localId) continue
+    const uploadedVersion = recipeVersions.get(localId)
+    if (uploadedVersion === undefined) continue
     await markLocalRecipeSynced({
       localId,
       ownerUserId: params.userId,
       cloudId,
+      uploadedVersion,
     })
     preferredRecipeByCloudId.set(cloudId, localId)
   }
@@ -365,10 +377,13 @@ async function reconcileUpgradeCanonicalMappings(params: {
     const cloudId = typeof item.id === 'string' ? item.id : ''
     const localId = readCanonicalClientId(item)
     if (!cloudId || !localId) continue
+    const uploadedVersion = noteVersions.get(localId)
+    if (uploadedVersion === undefined) continue
     await markLocalNoteSynced({
       localId,
       ownerUserId: params.userId,
       cloudId,
+      uploadedVersion,
     })
     preferredNoteByCloudId.set(cloudId, localId)
   }
@@ -477,6 +492,7 @@ async function runPremiumUpgrade(args: UpgradeToPremiumArgs): Promise<void> {
       await reconcileUpgradeCanonicalMappings({
         userId,
         responseData: (data ?? null) as UpgradeInvokeResponse | null,
+        uploadedEntities: entities,
       })
     }
 

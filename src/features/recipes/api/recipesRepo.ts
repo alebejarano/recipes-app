@@ -209,7 +209,12 @@ function mapRecipe(row: RecipeRow): Recipe {
   }
 }
 
-export type CreateRecipeInput = RecipeFormSubmitValues
+export type CreateRecipeInput = RecipeFormSubmitValues & {
+  clientId: string
+  clientVersion: number
+  ownerUserId: string
+}
+export type RecipeCreationResult = Recipe & { creationVersion: number }
 export type UpdateRecipeInput = RecipeFormSubmitValues
 
 type UploadRecipeImageInput = {
@@ -278,12 +283,17 @@ export async function ensureCloudRecipeImageUrl(imageUrl: string | null | undefi
   return uploadRecipeImage({ uri: normalized })
 }
 
-export async function createRecipe(input: CreateRecipeInput): Promise<Recipe> {
+export async function createRecipe(input: CreateRecipeInput): Promise<RecipeCreationResult> {
   const user = await requireAuth()
-  const { data, error } = await supabase
-    .from('recipes')
-    .insert({
-      user_id: user.id,
+  if (user.id !== input.ownerUserId) throw new Error('Your account changed. Please try again.')
+  if (!input.clientId?.trim() || !Number.isSafeInteger(input.clientVersion) || input.clientVersion < 1) {
+    throw new Error('Missing recipe creation identity')
+  }
+  const { data, error } = await supabase.rpc('create_recipe_idempotent', {
+    p_user_id: user.id,
+    p_client_id: input.clientId,
+    p_client_version: input.clientVersion,
+    p_recipe: {
       title: input.title,
       subtitle: input.subtitle,
       description: input.description,
@@ -299,63 +309,17 @@ export async function createRecipe(input: CreateRecipeInput): Promise<Recipe> {
       prep_time_minutes: input.prepTimeMinutes,
       cook_time_minutes: input.cookTimeMinutes,
       servings: input.servings,
-    })
-    .select(
-      `
-      id,
-      user_id,
-      client_id,
-      title,
-      subtitle,
-      description,
-      emoji,
-      image_url,
-      meal_times,
-      steps_text,
-      prep_time_minutes,
-      cook_time_minutes,
-      servings,
-      created_at,
-      updated_at
-    `
-    )
-    .single()
-
+      ingredients: input.ingredients ?? [],
+      folders: input.folders ?? [],
+    },
+  })
   if (error) throw error
-  if (!data) throw new Error('Create recipe failed')
-
-  const recipe = mapRecipe(data as RecipeRow)
-
-  if (input.folders && input.folders.length > 0) {
-    const folderIds = await getOrCreateFolderIds(input.folders, user.id)
-    if (folderIds.length > 0) {
-      const { error: folderError } = await supabase.from('recipe_folders').insert(
-        folderIds.map((folderId) => ({
-          recipe_id: recipe.id,
-          folder_id: folderId,
-        }))
-      )
-      if (folderError) throw folderError
-    }
+  const result = data as { recipe?: RecipeRow; committed_version?: number } | null
+  if (!result?.recipe?.id || result.recipe.user_id !== user.id ||
+      !Number.isSafeInteger(result.committed_version) || (result.committed_version ?? 0) < 1) {
+    throw new Error('Invalid recipe creation response')
   }
-
-  if (input.ingredients && input.ingredients.length > 0) {
-    const { error: ingredientError } = await supabase.from('recipe_ingredients').insert(
-      input.ingredients.map((ingredient, index) => ({
-        recipe_id: recipe.id,
-        kind: ingredient.kind,
-        name: ingredient.name,
-        quantity: ingredient.quantity || null,
-        unit: ingredient.unit || null,
-        notes: ingredient.notes || null,
-        position: index + 1,
-      }))
-    )
-
-    if (ingredientError) throw ingredientError
-  }
-
-  return getRecipeById(recipe.id)
+  return { ...mapRecipe(result.recipe), creationVersion: result.committed_version! }
 }
 
 export async function getRecipeById(id: string): Promise<Recipe> {
@@ -624,7 +588,15 @@ async function getOrCreateFolderIds(names: string[], userId: string): Promise<st
 }
 
 export async function deleteRecipeById(id: string): Promise<void> {
-  await requireAuth()
-  const { error } = await supabase.from('recipes').delete().eq('id', id)
+  const user = await requireAuth()
+  await cancelRecipeCreation(`cloud:${id}`, user.id, id)
+}
+
+export async function cancelRecipeCreation(clientId: string, ownerUserId: string, cloudId: string | null = null): Promise<void> {
+  const user = await requireAuth()
+  if (user.id !== ownerUserId) throw new Error('Your account changed. Please try again.')
+  const { error } = await supabase.rpc('cancel_recipe_creation', {
+    p_user_id: user.id, p_client_id: clientId, p_recipe_id: cloudId,
+  })
   if (error) throw error
 }

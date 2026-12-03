@@ -14,12 +14,13 @@ type LocalNoteRow = {
   owner_user_id?: string | null
   cloud_id?: string | null
   dirty?: number
-  version?: number
+  version?: number | null
   last_synced_at?: string | null
 }
 
 export type LocalNoteSyncRow = {
   id: string
+  version: number
   ownerUserId: string | null
   cloudId: string | null
   title: string | null
@@ -189,7 +190,6 @@ export async function updateLocalNote(
   const localId = existing.id
 
   const updatedAt = new Date().toISOString()
-  const nextVersion = (existing.version ?? 1) + 1
   const title = typeof input.title === 'string' ? normalizeText(input.title) : existing.title ?? null
   const content = typeof input.content === 'string' ? normalizeText(input.content) : existing.content ?? null
   const pinnedAt = Object.prototype.hasOwnProperty.call(input, 'pinnedAt')
@@ -198,9 +198,9 @@ export async function updateLocalNote(
 
   await runSqlAsync(
     `UPDATE local_notes
-      SET title = ?, content = ?, pinned_at = ?, updated_at = ?, dirty = ?, version = ?
+      SET title = ?, content = ?, pinned_at = ?, updated_at = ?, dirty = ?, version = COALESCE(version, 1) + 1
       WHERE id = ?;`,
-    [title, content, pinnedAt, updatedAt, 1, nextVersion, localId]
+    [title, content, pinnedAt, updatedAt, 1, localId]
   )
 
   const next = await getNoteRow(localId)
@@ -220,9 +220,9 @@ export async function deleteLocalNote(id: string): Promise<void> {
     const now = new Date().toISOString()
     await runSqlAsync(
       `UPDATE local_notes
-        SET deleted_at = ?, updated_at = ?, dirty = ?, version = ?
+        SET deleted_at = ?, updated_at = ?, dirty = ?, version = COALESCE(version, 1) + 1
         WHERE id = ?;`,
-      [now, now, 1, (existing.version ?? 1) + 1, localId]
+      [now, now, 1, localId]
     )
     return
   }
@@ -233,6 +233,7 @@ export async function deleteLocalNote(id: string): Promise<void> {
 function toSyncRow(row: LocalNoteRow): LocalNoteSyncRow {
   return {
     id: row.id,
+    version: row.version ?? 1,
     ownerUserId: row.owner_user_id ?? null,
     cloudId: row.cloud_id ?? null,
     title: row.title ?? null,
@@ -258,14 +259,19 @@ export async function markLocalNoteSynced(params: {
   localId: string
   ownerUserId: string
   cloudId: string
+  uploadedVersion: number
 }) {
   await ensureLocalSqliteMigrationReady()
   const now = new Date().toISOString()
+  // A stale create still supplies the ID needed to sync a newer edit/delete.
+  // Clearing pending state is conditional on the exact uploaded version.
   await runSqlAsync(
     `UPDATE local_notes
-      SET owner_user_id = ?, cloud_id = ?, dirty = ?, deleted_at = ?, last_synced_at = ?, updated_at = ?
-      WHERE id = ?;`,
-    [params.ownerUserId, params.cloudId, 0, null, now, now, params.localId]
+      SET cloud_id = ?,
+          dirty = CASE WHEN COALESCE(version, 1) = ? AND deleted_at IS NULL THEN 0 ELSE dirty END,
+          last_synced_at = CASE WHEN COALESCE(version, 1) = ? AND deleted_at IS NULL THEN ? ELSE last_synced_at END
+      WHERE id = ? AND owner_user_id = ? AND (cloud_id IS NULL OR cloud_id = ?);`,
+    [params.cloudId, params.uploadedVersion, params.uploadedVersion, now, params.localId, params.ownerUserId, params.cloudId]
   )
 }
 
@@ -311,7 +317,8 @@ export async function mergeCloudNotesIntoLocal(params: {
             cloud_id = ?,
             dirty = ?,
             last_synced_at = ?
-          WHERE id = ?;`,
+          WHERE id = ? AND owner_user_id = ? AND COALESCE(version, 1) = ?
+            AND COALESCE(dirty, 0) = 0 AND deleted_at IS NULL;`,
         [
           cloudNote.title ?? null,
           cloudNote.content ?? null,
@@ -324,6 +331,8 @@ export async function mergeCloudNotesIntoLocal(params: {
           0,
           now,
           existing.id,
+          ownerUserId,
+          existing.version ?? 1,
         ]
       )
       continue
@@ -348,7 +357,9 @@ export async function mergeCloudNotesIntoLocal(params: {
           cloud_id = excluded.cloud_id,
           dirty = excluded.dirty,
           last_synced_at = excluded.last_synced_at
-        WHERE local_notes.dirty IS NULL OR local_notes.dirty != 1;`,
+        WHERE COALESCE(local_notes.dirty, 0) = 0
+          AND local_notes.deleted_at IS NULL
+          AND local_notes.owner_user_id = excluded.owner_user_id;`,
       [
         localId,
         cloudNote.title ?? null,
@@ -374,12 +385,25 @@ export async function mergeCloudNotesIntoLocal(params: {
     if (!existing.cloud_id) continue
     if (existing.dirty === 1) continue
     if (!cloudIds.has(existing.cloud_id)) {
-      await runSqlAsync('DELETE FROM local_notes WHERE id = ?;', [existing.id])
+      await runSqlAsync(
+        `DELETE FROM local_notes WHERE id = ? AND owner_user_id = ?
+          AND COALESCE(version, 1) = ? AND COALESCE(dirty, 0) = 0 AND deleted_at IS NULL;`,
+        [existing.id, ownerUserId, existing.version ?? 1]
+      )
     }
   }
 }
 
-export async function purgeLocalNoteRow(localId: string) {
+export async function purgeLocalNoteRow(params: {
+  localId: string
+  ownerUserId: string
+  cloudId: string | null
+  uploadedVersion: number
+}) {
   await ensureLocalSqliteMigrationReady()
-  await runSqlAsync('DELETE FROM local_notes WHERE id = ?;', [localId])
+  await runSqlAsync(
+    `DELETE FROM local_notes WHERE id = ? AND owner_user_id = ? AND cloud_id IS ?
+      AND COALESCE(version, 1) = ? AND deleted_at IS NOT NULL;`,
+    [params.localId, params.ownerUserId, params.cloudId, params.uploadedVersion]
+  )
 }
