@@ -89,6 +89,7 @@ const config: ExpoConfig & { newArchEnabled: boolean } = {
     'expo-sqlite',
     'expo-status-bar',
     './plugins/with-okhttp-version',
+    './plugins/with-android-release-optimization',
   ],
   experiments: {
     typedRoutes: true,
