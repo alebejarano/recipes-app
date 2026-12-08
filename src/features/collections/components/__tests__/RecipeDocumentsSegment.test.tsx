@@ -1,4 +1,6 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
+import { StyleSheet } from 'react-native'
+import { router } from 'expo-router'
 
 import RecipeDocumentsSegment from '../RecipeDocumentsSegment'
 import { useRecipeDocuments } from '@/features/recipes/hooks/useRecipeDocuments'
@@ -28,6 +30,7 @@ const savedFile = { id: 'local-file', title: 'Family recipes.pdf', createdAt: '2
 const mockQuery = useRecipeDocuments as jest.Mock
 
 beforeEach(() => {
+    jest.clearAllMocks()
     mockQuery.mockReturnValue({
         data: [], isLoading: false, isError: false, isFetching: false,
         availabilityNotice: null, canRetryRetrieval: false, retryRetrieval: jest.fn().mockResolvedValue(undefined),
@@ -77,4 +80,33 @@ it('shows a genuine empty state after successfully checking the library', async 
     const view = await render(<RecipeDocumentsSegment bottomPadding={0} />)
     expect(view.getByText(text.emptyTitle)).toBeTruthy()
     expect(view.queryByText(text.availability.offline.title)).toBeNull()
+})
+
+it.each([
+    { mode: 'auth' as const, pathname: '/(auth)/recipes/create' },
+    { mode: 'public' as const, pathname: '/(public)/recipes/create' },
+])('keeps the empty-state import button inside a scrollable area with bottom clearance in $mode mode', async ({ mode, pathname }) => {
+    const view = await render(<RecipeDocumentsSegment bottomPadding={120} mode={mode} />)
+    const scroll = view.getByTestId('imports-empty-scroll')
+    expect(StyleSheet.flatten(scroll.props.style)).toMatchObject({ flex: 1, minHeight: 0 })
+    expect(StyleSheet.flatten(scroll.props.contentContainerStyle)).toMatchObject({ flexGrow: 1, paddingBottom: 120 })
+    expect(within(scroll).getByText(text.helper)).toBeTruthy()
+    expect(within(scroll).getByText(text.emptyBody)).toBeTruthy()
+    fireEvent.press(within(scroll).getByRole('button', { name: text.importA11y }))
+    expect(router.push).toHaveBeenCalledWith(expect.objectContaining({ pathname, params: expect.objectContaining({ entry: 'pdf' }) }))
+})
+
+it('keeps availability notices and retry actions in the same scrollable empty view', async () => {
+    mockQuery.mockReturnValue({ ...mockQuery(), availabilityNotice: 'unavailable', canRetryRetrieval: true })
+    const view = await render(<RecipeDocumentsSegment bottomPadding={120} />)
+    const scroll = view.getByTestId('imports-empty-scroll')
+    expect(within(scroll).getByText(text.availability.unavailable.body)).toBeTruthy()
+    expect(within(scroll).getByRole('button', { name: text.retryRetrieval })).toBeTruthy()
+})
+
+it('keeps populated imports in their existing list without an extra surrounding scroll view', async () => {
+    mockQuery.mockReturnValue({ ...mockQuery(), data: [savedFile] })
+    const view = await render(<RecipeDocumentsSegment bottomPadding={120} />)
+    expect(view.queryByTestId('imports-empty-scroll')).toBeNull()
+    expect(view.getByText(savedFile.title)).toBeTruthy()
 })

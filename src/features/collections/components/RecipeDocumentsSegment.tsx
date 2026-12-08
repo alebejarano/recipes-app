@@ -1,7 +1,7 @@
 import { Feather } from '@expo/vector-icons'
 import { router } from 'expo-router'
 import React, { useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, FlatList, Pressable, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, Text, View } from 'react-native'
 
 import { formatRelativeDay } from '@/features/home/utils/homeFormatters'
 import { useDeleteRecipeDocument, useRecipeDocuments } from '@/features/recipes/hooks/useRecipeDocuments'
@@ -138,8 +138,8 @@ export default function RecipeDocumentsSegment({
     )
   }
 
-  return (
-    <View style={styles.wrap}>
+  const content = (
+    <>
       <Text style={styles.helper}>{t('collections.documentsSegment.helper')}</Text>
 
       {!docsQuery.isLoading && availabilityNotice && !(docsQuery.isError && data.length === 0) ? (
@@ -305,12 +305,32 @@ export default function RecipeDocumentsSegment({
           }
         />
       )}
-    </View>
+    </>
   )
+
+  // The helper, availability message and empty-state action all need to move
+  // together when display scaling or larger text makes them taller than the
+  // available viewport. Reserve the same tab-bar space as the populated list.
+  if (data.length === 0) {
+    return (
+      <ScrollView
+        testID="imports-empty-scroll"
+        style={styles.wrap}
+        contentContainerStyle={[styles.emptyScrollContent, { paddingBottom: bottomPadding }]}
+        contentInsetAdjustmentBehavior="automatic"
+        showsVerticalScrollIndicator={false}
+      >
+        {content}
+      </ScrollView>
+    )
+  }
+
+  return <View style={styles.wrap}>{content}</View>
 }
 
 const styles = createThemedStyles((theme) => ({
-  wrap: { flex: 1 },
+  wrap: { flex: 1, minHeight: 0 },
+  emptyScrollContent: { flexGrow: 1 },
 
   helper: {
     marginTop: theme.spacing.lg,
@@ -410,6 +430,7 @@ const styles = createThemedStyles((theme) => ({
   emptyTitle: {
     ...theme.textVariants.subtitle,
     color: theme.colors.foreground,
+    textAlign: 'center',
   },
   emptyBody: {
     ...theme.textVariants.body,
@@ -426,10 +447,13 @@ const styles = createThemedStyles((theme) => ({
     paddingHorizontal: theme.spacing.lg,
     borderRadius: theme.radii.lg,
     backgroundColor: theme.colors.primary,
+    maxWidth: '100%',
   },
   emptyCtaText: {
     ...theme.textVariants.label,
     color: theme.colors.primaryForeground,
+    flexShrink: 1,
+    textAlign: 'center',
   },
 
   row: {
