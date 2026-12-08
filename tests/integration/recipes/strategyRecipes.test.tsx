@@ -67,30 +67,32 @@ describe('cloud-sync recipe strategy', () => {
         expect(mockLocalCreate).not.toHaveBeenCalled();
     });
 
-    it('falls back to local update when the cloud times out', async () => {
+    it('updates locally without attempting the cloud even when connected', async () => {
         mockCloudUpdate.mockRejectedValue(new Error('Request timed out'));
         mockLocalUpdate.mockResolvedValue({ id: 'local-1' });
         const { result } = await renderHook(() => useStrategyUpdateRecipe('local-1'));
 
         await expect(result.current.mutateAsync({ title: 'Updated pasta' } as never)).resolves.toEqual({ id: 'local-1' });
         expect(mockLocalUpdate).toHaveBeenCalledTimes(1);
+        expect(mockCloudUpdate).not.toHaveBeenCalled();
     });
 
-    it('falls back to local delete on a network failure', async () => {
+    it('deletes locally without attempting the cloud', async () => {
         mockCloudDelete.mockRejectedValue(new Error('Failed to fetch'));
         mockLocalDelete.mockResolvedValue(undefined);
         const { result } = await renderHook(() => useStrategyDeleteRecipe());
 
         await expect(result.current.mutateAsync('cloud-1')).resolves.toBeUndefined();
         expect(mockLocalDelete).toHaveBeenCalledWith('cloud-1');
+        expect(mockCloudDelete).not.toHaveBeenCalled();
     });
 
-    it('does not hide non-network cloud errors behind local fallback', async () => {
-        const error = new Error('Permission denied');
-        mockCloudUpdate.mockRejectedValue(error);
+    it('reports a local write failure without attempting the cloud', async () => {
+        const error = new Error('SQLite disk full');
+        mockLocalUpdate.mockRejectedValue(error);
         const { result } = await renderHook(() => useStrategyUpdateRecipe('cloud-1'));
 
         await expect(result.current.mutateAsync({ title: 'Pasta' } as never)).rejects.toBe(error);
-        expect(mockLocalUpdate).not.toHaveBeenCalled();
+        expect(mockCloudUpdate).not.toHaveBeenCalled();
     });
 });

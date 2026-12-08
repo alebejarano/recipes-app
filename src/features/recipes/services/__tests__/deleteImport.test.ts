@@ -10,6 +10,7 @@ import {
     type RecipeDocument,
 } from '@/features/recipes/storage/recipeDocumentStorage'
 import { setActiveLocalDataOwner } from '@/features/storage/localDataScope'
+import { onlineManager } from '@tanstack/react-query'
 
 jest.mock('@/features/recipes/api/recipeDocumentsCloudRepo', () => ({ deleteCloudRecipeDocument: jest.fn() }))
 jest.mock('@/features/recipes/storage/importsStorage', () => ({ deleteManagedImport: jest.fn(), listManagedImports: jest.fn() }))
@@ -25,6 +26,7 @@ const localDocument: RecipeDocument = {
 }
 
 beforeEach(() => {
+    onlineManager.setOnline(true)
     jest.resetAllMocks()
     setActiveLocalDataOwner('account-a')
     documents = [{ ...localDocument }]
@@ -36,7 +38,7 @@ beforeEach(() => {
     jest.mocked(deleteCloudRecipeDocument).mockResolvedValue(undefined)
 })
 
-afterEach(() => setActiveLocalDataOwner(null))
+afterEach(() => { setActiveLocalDataOwner(null); onlineManager.setOnline(true) })
 
 it.each(['local-document', 'cloud-document'])('deletes both cloud and offline copies when addressed by %s', async (id) => {
     const result = await deleteImport({ id, source: 'document', useLocalData: false })
@@ -68,10 +70,19 @@ it('maps an import registry ID to its canonical document before deleting', async
 })
 
 it('deletes an unsynced local import without sending its local ID to the cloud', async () => {
+    onlineManager.setOnline(false)
     documents[0].cloudId = null
     await deleteImport({ id: 'local-document', source: 'document', useLocalData: false })
     expect(deleteCloudRecipeDocument).not.toHaveBeenCalled()
     expect(documents).toEqual([])
+})
+
+it('preserves a synced import offline without issuing a cloud delete', async () => {
+    onlineManager.setOnline(false)
+    await expect(deleteImport({ id: 'cloud-document', source: 'document', useLocalData: false })).rejects.toThrow('Connect to the internet')
+    expect(deleteCloudRecipeDocument).not.toHaveBeenCalled()
+    expect(deleteRecipeDocument).not.toHaveBeenCalled()
+    expect(documents).toHaveLength(1)
 })
 
 it('keeps Free/device-only deletion local even for a cached cloud document', async () => {

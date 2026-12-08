@@ -1,3 +1,5 @@
+import { onlineManager } from '@tanstack/react-query'
+import { createSyncRunner } from '@/features/sync/syncRunner'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
 import {
@@ -18,7 +20,6 @@ import {
 import { supabase } from '@/lib/supabase'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
 
-let syncInFlight: Promise<void> | null = null
 const PLAN_KEY_PREFIX = 'subscription:plan:user:'
 
 function toUpdateInput(row: LocalFolderSyncRow) {
@@ -62,6 +63,7 @@ function normalizeFolderName(name: string) {
 }
 
 async function runFolderSync() {
+  if (!onlineManager.isOnline()) return
   const { data, error } = await supabase.auth.getSession()
   if (error) throw error
 
@@ -76,7 +78,9 @@ async function runFolderSync() {
   )
   const dirtyRows = await listDirtyLocalFolderRowsForSync()
 
+  let rowFailure: unknown
   for (const row of dirtyRows) {
+    if (!onlineManager.isOnline()) return
     if (row.ownerUserId !== userId) continue
 
     try {
@@ -126,38 +130,26 @@ async function runFolderSync() {
         cloudFolderByName.set(normalizeFolderName(created.name), created)
       }
     } catch (rowError) {
-      if (isConnectivityError(rowError)) return
+      if (isConnectivityError(rowError)) throw rowError
+      rowFailure = rowError
       continue
     }
   }
 
-  try {
-    cloudFolders = await reconcileDuplicateFavoriteFolders(await listFolders())
-    await mergeCloudFoldersIntoLocal({
-      ownerUserId: userId,
-      cloudFolders,
-    })
-    await dedupeLocalFoldersByName(userId)
-  } catch (pullError) {
-    if (isConnectivityError(pullError)) return
-    throw pullError
-  }
+  if (rowFailure) throw rowFailure
+
+  cloudFolders = await reconcileDuplicateFavoriteFolders(await listFolders())
+  await mergeCloudFoldersIntoLocal({
+    ownerUserId: userId,
+    cloudFolders,
+  })
+  await dedupeLocalFoldersByName(userId)
 }
 
-export function triggerFolderSync() {
-  if (syncInFlight) return syncInFlight
-
-  syncInFlight = runFolderSync()
-    .catch((error) => {
-      logOperationalEvent('sync_retry_failed', {
-        operation: 'sync_folders',
-        entity: 'folder',
-        category: getErrorCategory(error),
-      })
-    })
-    .finally(() => {
-      syncInFlight = null
-    })
-
-  return syncInFlight
-}
+export const triggerFolderSync = createSyncRunner(
+  runFolderSync,
+  (error) => logOperationalEvent('sync_retry_failed', {
+    operation: 'sync_folders', entity: 'folder', category: getErrorCategory(error),
+  }),
+  'folders'
+)

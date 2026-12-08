@@ -8,6 +8,7 @@ import {
 } from '@/features/recipes/storage/recipeDocumentStorage'
 import { runRecipeDocumentOperation } from '@/features/recipes/services/recipeDocumentOperations'
 import { getActiveLocalDataOwner } from '@/features/storage/localDataScope'
+import { onlineManager } from '@tanstack/react-query'
 
 export type DeletedImport = {
     ownerUserId: string | null
@@ -23,6 +24,7 @@ async function deleteDocument(id: string, useLocalData: boolean): Promise<string
 
     const cloudId = localDocument?.cloudId ?? id
     // Never discard the only offline copy when the authoritative deletion fails.
+    if (!onlineManager.isOnline()) throw new Error('Connect to the internet to delete a synced import.')
     await deleteCloudRecipeDocument(cloudId)
     const mirrors = (await listRecipeDocuments()).filter((document) => document.cloudId === cloudId)
     for (const document of mirrors) await deleteRecipeDocument(document.id)

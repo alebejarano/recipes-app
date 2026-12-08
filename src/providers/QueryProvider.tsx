@@ -1,5 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ReactNode, useState } from 'react'
+import { installQueryConnectivity } from '@/lib/queryConnectivity'
+
+installQueryConnectivity()
 
 export function QueryProviderComponent({ children }: { children: ReactNode }) {
   // useState ensures the client is created once

@@ -1,3 +1,5 @@
+import { onlineManager } from '@tanstack/react-query';
+import { resetSyncBackoff, setSyncActive } from '@/features/sync/syncRunner';
 import type { DatabaseSync } from 'node:sqlite';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
@@ -15,6 +17,7 @@ import { deleteRecipePdfAttachmentsForRecipe } from '@/features/recipes/storage/
 import { triggerRecipeSync } from '@/features/recipes/sync/recipeSync';
 import { triggerNoteSync } from '@/features/notes/sync/noteSync';
 import { useCreateRecipe } from '@/features/recipes/hooks/useCreateRecipe';
+import { useStrategyRecipe, useStrategyRecipesList, useStrategyUpdateRecipe, useStrategyDeleteRecipe } from '@/features/recipes/hooks/useStrategyRecipes';
 import { upgradeToPremium } from '@/features/subscription/services/upgradeToPremium';
 import type { RecipeFormSubmitValues } from '@/features/recipes/components/RecipeForm';
 
@@ -42,7 +45,7 @@ jest.mock('@/lib/sqlite', () => ({
 jest.mock('@/lib/localSqliteMigration', () => ({ ensureLocalSqliteMigrationReady: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('@/features/auth/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'user-1' } }) }));
 jest.mock('@/features/storage/context/StorageStrategyContext', () => ({ useStorageStrategy: () => ({ isPremium: true, cloudSyncEnabled: true }) }));
-jest.mock('@/features/storage/hooks/useStorageDataMode', () => ({ useStorageDataMode: () => ({ shouldUseLocalData: false }) }));
+jest.mock('@/features/storage/hooks/useStorageDataMode', () => ({ useStorageDataMode: () => ({ shouldUseLocalData: false, isStorageModeReady: true }) }));
 jest.mock('@/lib/supabase', () => ({
     supabase: { auth: { getSession: jest.fn(), refreshSession: jest.fn() }, functions: { invoke: jest.fn() } },
 }));
@@ -129,6 +132,7 @@ function deferred<T>() {
 }
 
 beforeEach(async () => {
+    onlineManager.setOnline(true); setSyncActive(true); resetSyncBackoff();
     jest.clearAllMocks();
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
     mockDatabase = new DatabaseSync(':memory:');
@@ -164,7 +168,7 @@ beforeEach(async () => {
     }
 });
 
-afterEach(() => mockDatabase.close());
+afterEach(() => { setSyncActive(false); resetSyncBackoff(); onlineManager.setOnline(true); mockDatabase.close(); });
 
 describe.each(subjects)('$name sync concurrency', (subject) => {
     it.each([1, null])('acknowledges the exact version (%s) without changing the local edit timestamp', async (version) => {
@@ -327,6 +331,68 @@ it.each(['edit', 'delete'] as const)('uses the uploaded snapshot versions for Pr
 });
 
 describe('durable recipe creation', () => {
+    it('saves in airplane mode without waiting for any cloud operation', async () => {
+        onlineManager.setOnline(false);
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { gcTime: 0 } } });
+        const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
+        const rendered = await renderHook(() => useCreateRecipe(), { wrapper });
+        await act(async () => {
+            const saved = await rendered.result.current.mutateAsync(values);
+            expect(await recipes.getLocalRecipe(saved.id)).toMatchObject({ title: values.title });
+        });
+        expect(recipeApi.createRecipe).not.toHaveBeenCalled();
+        expect(supabase.auth.getSession).not.toHaveBeenCalled();
+        expect(rendered.result.current.isPaused).toBe(false);
+        await rendered.unmount();
+        client.clear();
+    });
+
+    it('finishes a connected save while its background upload is still pending', async () => {
+        const response = deferred<recipeApi.RecipeCreationResult>();
+        (recipeApi.createRecipe as jest.Mock).mockReturnValue(response.promise);
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { gcTime: 0 } } });
+        const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
+        const rendered = await renderHook(() => useCreateRecipe(), { wrapper });
+        await act(async () => { await rendered.result.current.mutateAsync(values); });
+        await waitFor(() => expect(recipeApi.createRecipe).toHaveBeenCalledTimes(1));
+        try {
+            // Mutation notifications are batched independently of the worker.
+            // Its successful UI state must arrive while the upload is pending.
+            await waitFor(() => expect(rendered.result.current.isSuccess).toBe(true));
+            expect((await recipes.listDirtyLocalRecipeRowsForSync())).toHaveLength(1);
+        } finally {
+            await act(async () => { response.resolve(cloudRecipe()); await triggerRecipeSync(); });
+            await rendered.unmount();
+            client.clear();
+        }
+    });
+
+    it('reads, edits, and deletes a cloud-linked recipe entirely through SQLite offline', async () => {
+        seed(subjects[0], 'cloud-1', 0);
+        onlineManager.setOnline(false);
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { gcTime: 0 } } });
+        const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
+        const rendered = await renderHook(() => ({
+            list: useStrategyRecipesList(),
+            detail: useStrategyRecipe('cloud-1'),
+            update: useStrategyUpdateRecipe('cloud-1'),
+            remove: useStrategyDeleteRecipe(),
+        }), { wrapper });
+        await waitFor(() => expect(rendered.result.current.list.data).toHaveLength(1));
+        expect(rendered.result.current.detail.data).toMatchObject({ title: 'Original' });
+        await act(async () => { await rendered.result.current.update.mutateAsync(values); });
+        await waitFor(() => expect(rendered.result.current.detail.data).toMatchObject({ title: values.title }));
+        expect(row(subjects[0])).toMatchObject({ version: 2, dirty: 1 });
+        await act(async () => { await rendered.result.current.remove.mutateAsync('cloud-1'); });
+        await waitFor(() => expect(rendered.result.current.list.data).toEqual([]));
+        expect(row(subjects[0])!.deleted_at).not.toBeNull();
+        expect(supabase.auth.getSession).not.toHaveBeenCalled();
+        expect(recipeApi.updateRecipe).not.toHaveBeenCalled();
+        expect(recipeApi.deleteRecipeById).not.toHaveBeenCalled();
+        await rendered.unmount();
+        client.clear();
+    });
+
     async function interruptedCreation() {
         let online = false;
         const committed = new Map<string, recipeApi.RecipeCreationResult>();
@@ -351,7 +417,7 @@ describe('durable recipe creation', () => {
         expect(committed.size).toBe(1);
         expect(mockDatabase.prepare('SELECT count(*) AS count FROM local_recipes').get()!.count).toBe(1);
         expect(mockDatabase.prepare('SELECT cloud_id FROM local_recipes WHERE id = ?').get(saved.id)!.cloud_id).toBeNull();
-        return { committed, id: saved.id, reconnect: () => { online = true; } };
+        return { committed, id: saved.id, reconnect: () => { online = true; resetSyncBackoff(); } };
     }
 
     it('reuses the persisted ID after a lost response and UI restart without a second fallback row', async () => {

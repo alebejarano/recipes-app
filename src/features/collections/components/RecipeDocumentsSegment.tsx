@@ -28,6 +28,27 @@ export default function RecipeDocumentsSegment({
   const deleteDocumentMutation = useDeleteRecipeDocument(mode)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [isBulkDeleting, setIsBulkDeleting] = useState(false)
+  const [isRetryingRetrieval, setIsRetryingRetrieval] = useState(false)
+  const availabilityNotice = docsQuery.availabilityNotice
+  const retryRetrieval = () => {
+    setIsRetryingRetrieval(true)
+    void docsQuery.retryRetrieval()
+      // Failed retrieval leaves the availability notice and saved files visible.
+      .catch(() => undefined)
+      .finally(() => setIsRetryingRetrieval(false))
+  }
+  const retryButton = docsQuery.canRetryRetrieval ? (
+    <Pressable
+      onPress={retryRetrieval}
+      disabled={isRetryingRetrieval || docsQuery.isFetching}
+      accessibilityRole="button"
+      style={[styles.retryButton, (isRetryingRetrieval || docsQuery.isFetching) && styles.retryButtonDisabled]}
+    >
+      <Text style={styles.retryText}>
+        {t(isRetryingRetrieval ? 'collections.documentsSegment.retrieving' : 'collections.documentsSegment.retryRetrieval')}
+      </Text>
+    </Pressable>
+  ) : null
   const returnTo = getSafeReturnTo(
     mode === 'public'
         ? '/(public)/(tabs)/collections?segment=recipes&recipesSegment=documents'
@@ -121,6 +142,26 @@ export default function RecipeDocumentsSegment({
     <View style={styles.wrap}>
       <Text style={styles.helper}>{t('collections.documentsSegment.helper')}</Text>
 
+      {!docsQuery.isLoading && availabilityNotice && !(docsQuery.isError && data.length === 0) ? (
+        <View style={styles.availabilityNotice} accessibilityLiveRegion="polite">
+          <Feather
+            name={availabilityNotice === 'offline' ? 'wifi-off' : availabilityNotice === 'not-downloaded' ? 'download-cloud' : 'alert-circle'}
+            size={20}
+            color={theme.colors.mutedForeground}
+            accessible={false}
+          />
+          <View style={styles.noticeContent}>
+            <Text style={styles.noticeTitle}>
+              {t(`collections.documentsSegment.availability.${availabilityNotice}.title`)}
+            </Text>
+            <Text style={styles.noticeBody}>
+              {t(`collections.documentsSegment.availability.${availabilityNotice}.body`)}
+            </Text>
+            {retryButton}
+          </View>
+        </View>
+      ) : null}
+
       {isSelectionMode ? (
         <View style={styles.selectionBar}>
           <Text style={styles.selectionText}>
@@ -155,7 +196,7 @@ export default function RecipeDocumentsSegment({
           <ActivityIndicator size="small" color={styles.loadingText.color} />
           <Text style={styles.loadingText}>{t('collections.documentsSegment.loading')}</Text>
         </View>
-      ) : docsQuery.isError ? (
+      ) : docsQuery.isError && data.length === 0 ? (
         <View style={styles.emptyState}>
           <View style={styles.emptyIcon}>
             <Feather name="alert-circle" size={22} color={theme.colors.mutedForeground} />
@@ -164,8 +205,9 @@ export default function RecipeDocumentsSegment({
           <Text style={styles.emptyBody}>
             {getUserFacingErrorMessage(docsQuery.error, t('collections.documentsSegment.loadFailedBody'))}
           </Text>
+          {retryButton}
         </View>
-      ) : data.length === 0 ? (
+      ) : data.length === 0 && availabilityNotice ? null : data.length === 0 ? (
         <View style={styles.emptyState}>
           <View style={styles.emptyIcon}>
             <Feather name="file-text" size={22} color={theme.colors.mutedForeground} />
@@ -277,6 +319,26 @@ const styles = createThemedStyles((theme) => ({
     color: theme.colors.mutedForeground,
     maxWidth: 320,
   },
+  availabilityNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: theme.spacing.sm,
+    padding: theme.spacing.md,
+    marginBottom: theme.spacing.lg,
+    borderRadius: theme.radii.lg,
+    backgroundColor: theme.colors.secondary,
+  },
+  noticeContent: { flex: 1, gap: theme.spacing.xs },
+  noticeTitle: { ...theme.textVariants.label, color: theme.colors.foreground },
+  noticeBody: { ...theme.textVariants.body, color: theme.colors.mutedForeground },
+  retryButton: {
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: theme.spacing.sm,
+  },
+  retryButtonDisabled: { opacity: 0.6 },
+  retryText: { ...theme.textVariants.label, color: theme.colors.primary },
   selectionBar: {
     flexDirection: 'row',
     alignItems: 'center',

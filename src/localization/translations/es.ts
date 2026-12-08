@@ -919,6 +919,22 @@ export const es: TranslationSchema = {
             createFolder: 'Crear carpeta',
         },
         documentsSegment: {
+            availability: {
+                offline: {
+                    title: 'Estás sin conexión',
+                    body: 'Solo se muestran las importaciones guardadas en este dispositivo. Conéctate a internet para recuperar los archivos que aún no se han descargado.',
+                },
+                'not-downloaded': {
+                    title: 'Algunas importaciones aún no están disponibles sin conexión',
+                    body: 'Estos archivos están disponibles en línea, pero aún no se han descargado en este dispositivo. Mantén la conexión o vuelve a intentarlo para guardarlos y acceder sin internet.',
+                },
+                unavailable: {
+                    title: 'No se pudieron recuperar algunas importaciones',
+                    body: 'Los archivos guardados en este dispositivo siguen disponibles. Revisa tu conexión y vuelve a intentarlo para cargar los demás.',
+                },
+            },
+            retryRetrieval: 'Volver a intentar',
+            retrieving: 'Recuperando archivos…',
             fallbackTitle: 'Archivo de receta sin título',
             helper: 'Recetas importadas desde archivos PDF o de imagen',
             loading: 'Cargando archivos...',

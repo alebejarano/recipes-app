@@ -1,3 +1,4 @@
+import { useIsOnline } from '@/lib/useIsOnline'
 import { useMemo } from 'react'
 
 import { useCreateNote } from '@/features/notes/hooks/useCreateNote'
@@ -40,6 +41,7 @@ function isConnectivityError(error: unknown) {
 }
 
 export function useStrategyNotesList(params?: NotesListParams, mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const { cloudSyncEnabled } = useStorageStrategy()
   const { isStorageModeReady, shouldUseLocalData } = useStorageDataMode(mode)
   const cloudQuery = useNotesList({
@@ -47,7 +49,7 @@ export function useStrategyNotesList(params?: NotesListParams, mode: StorageScre
     enabled: isStorageModeReady && !shouldUseLocalData,
   })
   const shouldFallbackToLocal = cloudSyncEnabled && isConnectivityError(cloudQuery.error)
-  const shouldReadLocal = shouldUseLocalData || shouldFallbackToLocal
+  const shouldReadLocal = shouldUseLocalData || !online || shouldFallbackToLocal
   const localQuery = useLocalNotesList({
     ...params,
     enabled: isStorageModeReady && (shouldReadLocal || cloudSyncEnabled),
@@ -59,11 +61,12 @@ export function useStrategyNotesList(params?: NotesListParams, mode: StorageScre
 }
 
 export function useStrategyNote(id: string, mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const { cloudSyncEnabled } = useStorageStrategy()
   const { isStorageModeReady, shouldUseLocalData } = useStorageDataMode(mode)
   const cloudQuery = useNote(id, { enabled: isStorageModeReady && !shouldUseLocalData })
   const shouldFallbackToLocal = cloudSyncEnabled && isConnectivityError(cloudQuery.error)
-  const shouldReadLocal = shouldUseLocalData || shouldFallbackToLocal
+  const shouldReadLocal = shouldUseLocalData || !online || shouldFallbackToLocal
   const localQuery = useLocalNote(id, {
     enabled: isStorageModeReady && (shouldReadLocal || cloudSyncEnabled),
     matchCloudId: cloudSyncEnabled,
@@ -75,11 +78,12 @@ export function useStrategyNote(id: string, mode: StorageScreenMode = 'auth') {
 }
 
 export function useStrategyCreateNote(mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const { cloudSyncEnabled } = useStorageStrategy()
   const { shouldUseLocalData } = useStorageDataMode(mode)
   const cloudMutation = useCreateNote()
   const localMutation = useCreateLocalNote()
-  return shouldUseLocalData
+  return (shouldUseLocalData || !online)
     ? localMutation
     : {
         ...cloudMutation,
@@ -102,11 +106,12 @@ export function useStrategyCreateNote(mode: StorageScreenMode = 'auth') {
 }
 
 export function useStrategyUpdateNote(id: string, mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const { cloudSyncEnabled } = useStorageStrategy()
   const { shouldUseLocalData } = useStorageDataMode(mode)
   const cloudMutation = useUpdateNote(id)
   const localMutation = useUpdateLocalNote(id)
-  return shouldUseLocalData
+  return (shouldUseLocalData || !online)
     ? localMutation
     : {
         ...cloudMutation,
@@ -129,6 +134,7 @@ export function useStrategyUpdateNote(id: string, mode: StorageScreenMode = 'aut
 }
 
 export function useStrategyDeleteNote(mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const { cloudSyncEnabled } = useStorageStrategy()
   const { shouldUseLocalData } = useStorageDataMode(mode)
   const cloudMutation = useDeleteNote()
@@ -137,7 +143,7 @@ export function useStrategyDeleteNote(mode: StorageScreenMode = 'auth') {
   return useMemo(
     () => ({
       mutateAsync: async (id: string) => {
-        if (shouldUseLocalData) return localMutation.mutateAsync(id)
+        if (shouldUseLocalData || !online) return localMutation.mutateAsync(id)
         try {
           return await cloudMutation.mutateAsync(id)
         } catch (error) {
@@ -145,9 +151,9 @@ export function useStrategyDeleteNote(mode: StorageScreenMode = 'auth') {
           return localMutation.mutateAsync(id)
         }
       },
-      isPending: shouldUseLocalData ? localMutation.isPending : cloudMutation.isPending || localMutation.isPending,
-      isError: shouldUseLocalData ? localMutation.isError : cloudMutation.isError && !isConnectivityError(cloudMutation.error),
+      isPending: (shouldUseLocalData || !online) ? localMutation.isPending : cloudMutation.isPending || localMutation.isPending,
+      isError: (shouldUseLocalData || !online) ? localMutation.isError : cloudMutation.isError && !isConnectivityError(cloudMutation.error),
     }),
-    [cloudMutation, cloudSyncEnabled, localMutation, shouldUseLocalData]
+    [cloudMutation, cloudSyncEnabled, localMutation, shouldUseLocalData, online]
   )
 }

@@ -917,6 +917,22 @@ export const en = {
             createFolder: 'Create folder',
         },
         documentsSegment: {
+            availability: {
+                offline: {
+                    title: "You're offline",
+                    body: "Only imports saved on this device are shown. Connect to the internet to retrieve any files that haven't been downloaded.",
+                },
+                'not-downloaded': {
+                    title: 'Some imports aren’t ready offline',
+                    body: 'These files are available online but haven’t been downloaded to this device yet. Stay connected, or try again, to save them for offline access.',
+                },
+                unavailable: {
+                    title: 'Some imports couldn’t be retrieved',
+                    body: 'Files saved on this device are still available. Check your connection and try again to load the rest.',
+                },
+            },
+            retryRetrieval: 'Try again',
+            retrieving: 'Retrieving files…',
             fallbackTitle: 'Untitled recipe file',
             helper: 'Recipes imported from PDF or image files',
             loading: 'Loading files...',

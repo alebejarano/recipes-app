@@ -1,3 +1,5 @@
+import { onlineManager } from '@tanstack/react-query'
+import { createSyncRunner } from '@/features/sync/syncRunner'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import type { CreateRecipeInput } from '@/features/recipes/api/recipesRepo'
 import {
@@ -39,7 +41,6 @@ import { normalizeMealTimes } from '@/features/recipes/types/mealTimes'
 import { supabase } from '@/lib/supabase'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
 
-let syncInFlight: Promise<void> | null = null
 let syncRequested = false
 const PLAN_KEY_PREFIX = 'subscription:plan:user:'
 
@@ -178,6 +179,7 @@ export async function syncPendingRecipeDocuments(
   }
 
   for (const queued of dirtyDocuments) {
+    if (!onlineManager.isOnline()) throw new Error('Network unavailable')
     let connectivityFailure = false
     await runRecipeDocumentOperation(userId, async () => {
       // Re-read after obtaining the operation lock: a queued upload may have
@@ -246,14 +248,17 @@ export async function syncPendingRecipeDocuments(
  */
 async function cacheCloudRecipeDocuments(userId: string) {
   let cursor: { createdAt: string; id: string } | null = null
+  let downloadFailure: unknown
 
   do {
+    if (!onlineManager.isOnline()) return
     const page = await listCloudRecipeDocumentsPage({
       cursor,
       limit: CLOUD_RECIPE_DOCUMENTS_PAGE_SIZE,
     })
 
     for (const document of page.items) {
+      if (!onlineManager.isOnline()) return
       if (!(await hasPremiumSyncAccess(userId))) return
       await runRecipeDocumentOperation(userId, async () => {
         const existingDocument = await getRecipeDocumentByCloudId(document.id)
@@ -279,6 +284,7 @@ async function cacheCloudRecipeDocuments(userId: string) {
           })
         } catch (error) {
           if (isConnectivityError(error)) throw error
+          downloadFailure = error
           logOperationalEvent('sync_retry_failed', { operation: 'cache_import', entity: 'import', category: getErrorCategory(error) })
         }
       })
@@ -287,6 +293,7 @@ async function cacheCloudRecipeDocuments(userId: string) {
     cursor = page.nextCursor
   } while (cursor)
 
+  if (!onlineManager.isOnline()) return
   const mirrors = (await listRecipeDocuments()).filter((document) => document.cloudId)
   const deletedIds = new Set(await listDeletedCloudRecipeDocumentIds(
     [...new Set(mirrors.map((document) => document.cloudId!))]
@@ -296,9 +303,11 @@ async function cacheCloudRecipeDocuments(userId: string) {
       await runRecipeDocumentOperation(userId, () => deleteRecipeDocument(document.id))
     }
   }
+  if (downloadFailure) throw downloadFailure
 }
 
 async function runRecipeSync() {
+  if (!onlineManager.isOnline()) return
   const { data, error } = await supabase.auth.getSession()
   if (error) throw error
 
@@ -306,8 +315,21 @@ async function runRecipeSync() {
   if (!userId) return
   if (!(await hasPremiumSyncAccess(userId))) return
 
-  await syncPendingRecipeDocuments(userId)
+  // Finish outbound imports first so their local-to-cloud identity is linked
+  // before the incoming file cache can see the newly uploaded cloud record.
+  const importSync = await syncPendingRecipeDocuments(userId)
+  // A bad recipe edit must not prevent the independent file cache from
+  // downloading imports that the user will need in airplane mode.
+  const results = await Promise.allSettled([
+    syncRecipeData(userId),
+    cacheCloudRecipeDocuments(userId),
+  ])
+  const failed = results.find((result) => result.status === 'rejected')
+  if (failed?.status === 'rejected') throw failed.reason
+  if (importSync.failedCount > 0) throw new Error('Pending imports could not be synchronized')
+}
 
+async function syncRecipeData(userId: string) {
   const dirtyRows = await listDirtyLocalRecipeRowsForSync()
   let recipeSyncSuccessCount = 0
   let recipeSyncFailureCount = 0
@@ -320,6 +342,7 @@ async function runRecipeSync() {
   }
 
   for (const row of dirtyRows) {
+    if (!onlineManager.isOnline()) return
     if (!(await hasPremiumSyncAccess(userId))) return
     if (row.ownerUserId !== userId) continue
 
@@ -378,7 +401,7 @@ async function runRecipeSync() {
           success_count: recipeSyncSuccessCount,
           failure_count: recipeSyncFailureCount,
         })
-        return
+        throw rowError
       }
       // Keep dirty row for retry later; continue syncing other rows.
       continue
@@ -394,87 +417,73 @@ async function runRecipeSync() {
     })
   }
 
-  try {
-    const cloudRecipes = await listRecipes({ limit: 1000 })
-    if (!(await hasPremiumSyncAccess(userId))) return
-    const cloudById = new Map(cloudRecipes.map((recipe) => [recipe.id, recipe]))
-    const repairCandidates = await listLocalRecipeRowsForImageRepair(userId)
+  if (recipeSyncFailureCount > 0) throw new Error('Pending recipes could not be synchronized')
 
-    for (const row of repairCandidates) {
-      if (!row.cloudId || !row.imageUrl) continue
+  if (!onlineManager.isOnline()) return
+  const cloudRecipes = await listRecipes({ limit: 1000 })
+  if (!(await hasPremiumSyncAccess(userId))) return
+  const cloudById = new Map(cloudRecipes.map((recipe) => [recipe.id, recipe]))
+  const repairCandidates = await listLocalRecipeRowsForImageRepair(userId)
 
-      const normalizedImageUrl = row.imageUrl.trim()
-      if (!normalizedImageUrl || /^https?:\/\//i.test(normalizedImageUrl)) continue
+  for (const row of repairCandidates) {
+    if (!row.cloudId || !row.imageUrl) continue
 
-      const cloudRecipe = cloudById.get(row.cloudId)
-      const cloudImageUrl = cloudRecipe?.imageUrl?.trim() ?? ''
-      if (cloudImageUrl && /^https?:\/\//i.test(cloudImageUrl)) continue
+    const normalizedImageUrl = row.imageUrl.trim()
+    if (!normalizedImageUrl || /^https?:\/\//i.test(normalizedImageUrl)) continue
 
-      try {
-        const repairedImageUrl = await ensureCloudRecipeImageUrl(normalizedImageUrl)
-        if (!repairedImageUrl) continue
+    const cloudRecipe = cloudById.get(row.cloudId)
+    const cloudImageUrl = cloudRecipe?.imageUrl?.trim() ?? ''
+    if (cloudImageUrl && /^https?:\/\//i.test(cloudImageUrl)) continue
 
-        await updateRecipe(row.cloudId, {
-          title: row.title,
-          subtitle: row.subtitle,
-          description: row.description,
-          emoji: row.emoji,
-          imageUrl: repairedImageUrl,
-          ingredients: parseIngredients(row.ingredientsJson),
-          steps: row.stepsText
-            ? row.stepsText
-                .split('\n')
-                .map((line) => line.trim())
-                .filter(Boolean)
-            : [],
-          folders: parseStringList(row.foldersJson),
-          mealTimes: normalizeMealTimes(parseStringList(row.mealTimesJson)),
-          prepTimeMinutes: row.prepTimeMinutes,
-          cookTimeMinutes: row.cookTimeMinutes,
-          servings: row.servings,
-        })
-      } catch {
-        continue
-      }
-    }
-
-    const refreshedCloudRecipes = await listRecipes({ limit: 1000 })
-    // Do not interpret a post-downgrade restricted response as cloud
-    // deletions. Local recipes are the source of truth for Free access.
-    if (!(await hasPremiumSyncAccess(userId))) return
-    await mergeCloudRecipesIntoLocal({
-      ownerUserId: userId,
-      cloudRecipes: refreshedCloudRecipes,
-    })
-    await cacheCloudRecipeDocuments(userId)
-  } catch (pullError) {
-    if (isConnectivityError(pullError)) return
-    throw pullError
-  }
-}
-
-export function triggerRecipeSync() {
-  syncRequested = true
-  if (syncInFlight) return syncInFlight
-
-  syncInFlight = (async () => {
     try {
-      // Saves made while a request is in flight need a new snapshot after
-      // its acknowledgement. Share the promise, but retain that sync request.
-      do {
-        syncRequested = false
-        await runRecipeSync().catch((error) => {
-          logOperationalEvent('sync_retry_failed', {
-            operation: 'sync_recipes',
-            entity: 'recipe',
-            category: getErrorCategory(error),
-          })
-        })
-      } while (syncRequested)
-    } finally {
-      syncInFlight = null
-    }
-  })()
+      const repairedImageUrl = await ensureCloudRecipeImageUrl(normalizedImageUrl)
+      if (!repairedImageUrl) continue
 
-  return syncInFlight
+      await updateRecipe(row.cloudId, {
+        title: row.title,
+        subtitle: row.subtitle,
+        description: row.description,
+        emoji: row.emoji,
+        imageUrl: repairedImageUrl,
+        ingredients: parseIngredients(row.ingredientsJson),
+        steps: row.stepsText
+          ? row.stepsText
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean)
+          : [],
+        folders: parseStringList(row.foldersJson),
+        mealTimes: normalizeMealTimes(parseStringList(row.mealTimesJson)),
+        prepTimeMinutes: row.prepTimeMinutes,
+        cookTimeMinutes: row.cookTimeMinutes,
+        servings: row.servings,
+      })
+    } catch (repairError) {
+      if (isConnectivityError(repairError)) throw repairError
+      continue
+    }
+  }
+
+  if (!onlineManager.isOnline()) return
+  const refreshedCloudRecipes = await listRecipes({ limit: 1000 })
+  // Do not interpret a post-downgrade restricted response as cloud
+  // deletions. Local recipes are the source of truth for Free access.
+  if (!(await hasPremiumSyncAccess(userId))) return
+  await mergeCloudRecipesIntoLocal({
+    ownerUserId: userId,
+    cloudRecipes: refreshedCloudRecipes,
+  })
 }
+
+export const triggerRecipeSync = createSyncRunner(
+  async () => {
+    do {
+      syncRequested = false
+      await runRecipeSync()
+    } while (syncRequested && onlineManager.isOnline())
+  },
+  (error) => logOperationalEvent('sync_retry_failed', {
+    operation: 'sync_recipes', entity: 'recipe', category: getErrorCategory(error),
+  }),
+  'recipes'
+)

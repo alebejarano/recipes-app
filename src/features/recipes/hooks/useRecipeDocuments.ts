@@ -1,4 +1,5 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { onlineManager, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 
 import {
   CLOUD_RECIPE_DOCUMENTS_PAGE_SIZE,
@@ -9,7 +10,8 @@ import {
   type CloudRecipeDocumentsCursor,
   type CloudRecipeDocumentsPage,
 } from '@/features/recipes/api/recipeDocumentsCloudRepo'
-import { listFreeImportLibraryMetadata } from '@/features/recipes/api/freeArchiveRepo'
+import { useFreeImportAccess } from '@/features/recipes/hooks/useFreeImportAccess'
+import { useIsOnline } from '@/lib/useIsOnline'
 import type { ImportPlan } from '@/features/recipes/storage/importsStorage'
 import {
   addRecipeDocument,
@@ -31,6 +33,8 @@ import { useImportDeletion } from '@/features/recipes/hooks/useImportDeletion'
 const DOCS_KEY = ['recipes', 'documents']
 const USAGE_KEY = ['recipes', 'documents', 'usage']
 const MANAGED_IMPORTS_KEY = ['recipes', 'imports', 'managed']
+type RecipeDocumentsPage = CloudRecipeDocumentsPage<RecipeDocument> & { cloudUnavailable?: boolean }
+export type ImportAvailabilityNotice = 'offline' | 'not-downloaded' | 'unavailable' | null
 
 function updateCachedDocumentTitle<T>(
   value: T,
@@ -83,28 +87,36 @@ function isConnectivityError(error: unknown) {
 }
 
 export function useRecipeDocuments(mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const { isStorageModeReady, shouldUseLocalData } = useStorageDataMode(mode)
+  const readLocal = shouldUseLocalData || !online
   const { isAuthenticated, isLoaded, isPremium } = useStorageStrategy()
   const { user } = useAuth()
   const shouldRestrictCloudCache = mode === 'auth' && isAuthenticated && isLoaded && !isPremium
-  const activeImportsQuery = useQuery({
-    queryKey: ['recipes', 'library', 'free-active-imports'],
-    queryFn: listFreeImportLibraryMetadata,
-    enabled: shouldRestrictCloudCache,
-    retry: false,
+  const activeImportsQuery = useFreeImportAccess(shouldRestrictCloudCache)
+  const canRetrieveCloud = mode === 'auth' && isAuthenticated && isLoaded && isPremium
+  const downloadedQuery = useQuery({
+    queryKey: [...DOCS_KEY, 'downloaded', user?.id ?? 'guest'],
+    queryFn: listRecipeDocuments,
+    networkMode: 'always',
+    staleTime: 0,
+    enabled: isStorageModeReady && canRetrieveCloud && !readLocal,
   })
   const query = useInfiniteQuery<
-    CloudRecipeDocumentsPage<RecipeDocument>,
+    RecipeDocumentsPage,
     Error,
-    InfiniteData<CloudRecipeDocumentsPage<RecipeDocument>>,
+    InfiniteData<RecipeDocumentsPage>,
     string[],
     CloudRecipeDocumentsCursor | null
   >({
-    queryKey: [...DOCS_KEY, shouldUseLocalData ? 'local' : 'cloud', user?.id ?? 'guest'],
+    queryKey: [...DOCS_KEY, readLocal ? 'local' : 'cloud', user?.id ?? 'guest'],
     initialPageParam: null,
+    networkMode: 'always',
+    refetchOnReconnect: 'always',
+    staleTime: readLocal ? 0 : undefined,
     enabled: isStorageModeReady,
     queryFn: async ({ pageParam }) => {
-      if (shouldUseLocalData) {
+      if (readLocal || !onlineManager.isOnline()) {
         return {
           items: await listRecipeDocuments(),
           nextCursor: null,
@@ -126,17 +138,30 @@ export function useRecipeDocuments(mode: StorageScreenMode = 'auth') {
           ...cloudPage,
           items: [...pendingLocal.filter((item) => !cloudIds.has(item.id)), ...cloudPage.items],
         }
-      } catch {
+      } catch (error) {
+        // Keep already loaded pages when pagination fails; appending the
+        // entire local library here would duplicate those imports.
+        if (pageParam) throw error
         // Imports already staged on this device remain usable when the cloud
         // endpoint is temporarily unavailable or being rolled out.
         return {
           items: await listRecipeDocuments(),
           nextCursor: null,
+          cloudUnavailable: true,
         }
       }
     },
     getNextPageParam: (lastPage) => lastPage.nextCursor,
   })
+  const previousOnline = useRef(online)
+  const refetchDocuments = query.refetch
+  useEffect(() => {
+    const reconnected = !previousOnline.current && online
+    previousOnline.current = online
+    // The local query was active at the instant of reconnect. Refetch the
+    // newly selected cloud query even if its old fallback page is still fresh.
+    if (reconnected && canRetrieveCloud && !readLocal) void refetchDocuments()
+  }, [online, canRetrieveCloud, readLocal, refetchDocuments])
 
   const activeCloudImportIds = new Set(
     (activeImportsQuery.data ?? []).filter((item) => item.isActive).map((item) => item.id)
@@ -144,43 +169,61 @@ export function useRecipeDocuments(mode: StorageScreenMode = 'auth') {
   const data = (query.data?.pages.flatMap((page) => page.items) ?? []).filter((item) =>
     !shouldRestrictCloudCache || !item.cloudId || activeCloudImportIds.has(item.cloudId)
   )
+  const downloadedIds = new Set((downloadedQuery.data ?? []).map((document) => document.cloudId ?? document.id))
+  const hasUndownloadedFiles = downloadedQuery.isSuccess && data.some((document) =>
+    !downloadedIds.has(document.cloudId ?? document.id)
+  )
+  const availabilityNotice: ImportAvailabilityNotice = !online && mode === 'auth' && isAuthenticated
+    ? 'offline'
+    : canRetrieveCloud && (query.isError || query.data?.pages.some((page) => page.cloudUnavailable))
+      ? 'unavailable'
+      : canRetrieveCloud && !readLocal && query.isSuccess && hasUndownloadedFiles
+        ? 'not-downloaded'
+        : null
 
   return {
     ...query,
     data,
+    availabilityNotice,
+    canRetryRetrieval: online && canRetrieveCloud,
+    retryRetrieval: async () => {
+      if (!onlineManager.isOnline() || !canRetrieveCloud) return
+      await triggerRecipeSync({ force: true })
+      await Promise.all([query.refetch(), downloadedQuery.refetch()])
+    },
     // A former Premium member must not see cached archived imports while the
     // Active Library is being resolved. A never-Premium user has no cloud IDs.
-    isLoading: query.isLoading || (shouldRestrictCloudCache && activeImportsQuery.isLoading),
+    isLoading: !isStorageModeReady || query.isLoading || (shouldRestrictCloudCache && activeImportsQuery.isLoading),
   }
 }
 
 export function useRecipeDocument(id: string, mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const { isStorageModeReady, shouldUseLocalData } = useStorageDataMode(mode)
+  const readLocal = shouldUseLocalData || !online
   const { isAuthenticated, isLoaded, isPremium } = useStorageStrategy()
   const { user } = useAuth()
   const shouldRestrictCloudCache = mode === 'auth' && isAuthenticated && isLoaded && !isPremium
-  const activeImportsQuery = useQuery({
-    queryKey: ['recipes', 'library', 'free-active-imports'],
-    queryFn: listFreeImportLibraryMetadata,
-    enabled: shouldRestrictCloudCache,
-    retry: false,
-  })
+  const activeImportsQuery = useFreeImportAccess(shouldRestrictCloudCache)
   const activeCloudImportIds = new Set(
     (activeImportsQuery.data ?? []).filter((item) => item.isActive).map((item) => item.id)
   )
   const documentQuery = useQuery<RecipeDocument | null>({
-    queryKey: [...DOCS_KEY, shouldUseLocalData ? 'local' : 'cloud', user?.id ?? 'guest', id, shouldRestrictCloudCache ? 'active-library' : 'all'],
+    networkMode: 'always',
+    refetchOnReconnect: 'always',
+    staleTime: readLocal ? 0 : undefined,
+    queryKey: [...DOCS_KEY, readLocal ? 'local' : 'cloud', user?.id ?? 'guest', id, shouldRestrictCloudCache ? 'active-library' : 'all'],
     queryFn: async () => {
       // A server id in a Premium list is not the SQLite primary key. Prefer
       // either local identity so a synced import opens without a connection.
       const localDocument = await getRecipeDocument(id) ?? await getRecipeDocumentByCloudId(id)
-      if (shouldUseLocalData) {
+      if (readLocal || !onlineManager.isOnline()) {
         if (shouldRestrictCloudCache && localDocument?.cloudId && !activeCloudImportIds.has(localDocument.cloudId)) {
           return null
         }
         // Free access is device-local. Never fall back to a cloud download for
         // a former Premium member, even when a route still has a cloud ID.
-        if (localDocument || !user?.id || shouldRestrictCloudCache) return localDocument
+        if (localDocument || !user?.id || shouldRestrictCloudCache || !onlineManager.isOnline()) return localDocument
 
         // A Premium migration can temporarily use the local strategy while a
         // document is queued. Existing cloud documents must still be
@@ -214,6 +257,8 @@ export function useRecipeDocument(id: string, mode: StorageScreenMode = 'auth') 
   // error, which used to make the detail page briefly show its failure state.
   return {
     ...documentQuery,
+    data: shouldRestrictCloudCache && documentQuery.data?.cloudId &&
+      !activeCloudImportIds.has(documentQuery.data.cloudId) ? null : documentQuery.data,
     isLoading:
       !isStorageModeReady ||
       (shouldRestrictCloudCache && activeImportsQuery.isLoading) ||
@@ -225,26 +270,24 @@ export function useRecipeDocumentUsageSummary(options?: {
   enabled?: boolean
   mode?: StorageScreenMode
 }) {
+  const online = useIsOnline()
   const strategy = useStorageStrategy()
   const resolvedMode = options?.mode
   const { shouldUseLocalData } = useStorageDataMode(resolvedMode ?? 'auth')
-  const useCloudUsage = resolvedMode ? !shouldUseLocalData : strategy.cloudSyncEnabled
+  const useCloudUsage = online && (resolvedMode ? !shouldUseLocalData : strategy.cloudSyncEnabled)
   const shouldUseActiveLibraryUsage =
     (resolvedMode ?? 'auth') === 'auth' &&
     strategy.isAuthenticated &&
     strategy.isLoaded &&
     !strategy.isPremium
-  const activeImportsQuery = useQuery({
-    queryKey: ['recipes', 'library', 'free-active-imports'],
-    queryFn: listFreeImportLibraryMetadata,
-    enabled: shouldUseActiveLibraryUsage,
-    retry: false,
-  })
+  const activeImportsQuery = useFreeImportAccess(shouldUseActiveLibraryUsage)
 
   const usageQuery = useQuery({
+    networkMode: 'always',
+    refetchOnReconnect: 'always',
     queryKey: [...USAGE_KEY, useCloudUsage ? 'cloud' : 'local'],
     queryFn: async () => {
-      if (!useCloudUsage) return getRecipeDocumentUsageSummary()
+      if (!useCloudUsage || !onlineManager.isOnline()) return getRecipeDocumentUsageSummary()
       try {
         const cloudUsage = await getCloudRecipeDocumentUsageSummary()
         return cloudUsage
@@ -274,6 +317,7 @@ export function useRecipeDocumentUsageSummary(options?: {
 export function useAddRecipeDocument() {
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (input: {
       title?: string | null
       file: PendingRecipeDocument
@@ -308,6 +352,7 @@ export function useUpdateRecipeDocumentTitle(mode: StorageScreenMode = 'auth') {
   const { shouldUseLocalData } = useStorageDataMode(mode)
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (input: { id: string; title: string }) => {
       const localDocument =
         await getRecipeDocument(input.id) ??
@@ -326,6 +371,7 @@ export function useUpdateRecipeDocumentTitle(mode: StorageScreenMode = 'auth') {
         return { localId: input.id, cloudId: localDocument?.cloudId ?? null }
       }
 
+      if (!onlineManager.isOnline()) throw new Error('Connect to the internet to rename a synced import.')
       await updateCloudRecipeDocumentTitle({
         ...input,
         id: localDocument?.cloudId ?? input.id,

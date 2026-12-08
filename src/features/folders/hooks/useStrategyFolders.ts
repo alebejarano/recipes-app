@@ -1,3 +1,4 @@
+import { useIsOnline } from '@/lib/useIsOnline'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
@@ -44,6 +45,7 @@ export function useStrategyFoldersList(
   mode: StorageScreenMode = 'auth',
   params?: { limit?: number; search?: string }
 ) {
+  const online = useIsOnline()
   const { user } = useAuth()
   const { canUseCloudSync } = useEntitlements()
   const { cloudSyncEnabled } = useStorageStrategy()
@@ -56,7 +58,7 @@ export function useStrategyFoldersList(
   })
   const localQuery = useLocalFoldersList()
   const shouldFallbackToLocal = cloudSyncEnabled && isConnectivityError(cloudQuery.error)
-  const shouldReadLocal = shouldUseLocalData || shouldFallbackToLocal
+  const shouldReadLocal = shouldUseLocalData || !online || shouldFallbackToLocal
 
   // Keep the on-device folder cache visible while a cloud list is loading or
   // failing. This matches recipes and notes, and prevents a remount offline
@@ -68,6 +70,7 @@ export function useStrategyFoldersList(
 }
 
 export function useStrategyCreateFolder(mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const qc = useQueryClient()
   const { canUseCloudSync } = useEntitlements()
   const target = resolveFolderStorageTarget({ mode, canUseCloudSync })
@@ -81,7 +84,7 @@ export function useStrategyCreateFolder(mode: StorageScreenMode = 'auth') {
   })
   const localMutation = useCreateLocalFolder()
 
-  return target === 'local'
+  return (target === 'local' || !online)
     ? localMutation
     : {
         ...cloudMutation,
@@ -97,6 +100,7 @@ export function useStrategyCreateFolder(mode: StorageScreenMode = 'auth') {
 }
 
 export function useStrategyUpdateFolder(mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const qc = useQueryClient()
   const { canUseCloudSync } = useEntitlements()
   const target = resolveFolderStorageTarget({ mode, canUseCloudSync })
@@ -111,7 +115,7 @@ export function useStrategyUpdateFolder(mode: StorageScreenMode = 'auth') {
   })
   const localMutation = useUpdateLocalFolder()
 
-  return target === 'local'
+  return (target === 'local' || !online)
     ? localMutation
     : {
         ...cloudMutation,
@@ -127,6 +131,7 @@ export function useStrategyUpdateFolder(mode: StorageScreenMode = 'auth') {
 }
 
 export function useStrategyDeleteFolder(mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const qc = useQueryClient()
   const { canUseCloudSync } = useEntitlements()
   const target = resolveFolderStorageTarget({ mode, canUseCloudSync })
@@ -143,7 +148,7 @@ export function useStrategyDeleteFolder(mode: StorageScreenMode = 'auth') {
   return useMemo(
     () => ({
       mutateAsync: async (folderId: string) => {
-        if (target === 'local') return localMutation.mutateAsync(folderId)
+        if (target === 'local' || !online) return localMutation.mutateAsync(folderId)
         try {
           return await cloudMutation.mutateAsync(folderId)
         } catch (error) {
@@ -151,9 +156,9 @@ export function useStrategyDeleteFolder(mode: StorageScreenMode = 'auth') {
           return localMutation.mutateAsync(folderId)
         }
       },
-      isPending: target === 'local' ? localMutation.isPending : cloudMutation.isPending || localMutation.isPending,
-      isError: target === 'local' ? localMutation.isError : cloudMutation.isError && !isConnectivityError(cloudMutation.error),
+      isPending: (target === 'local' || !online) ? localMutation.isPending : cloudMutation.isPending || localMutation.isPending,
+      isError: (target === 'local' || !online) ? localMutation.isError : cloudMutation.isError && !isConnectivityError(cloudMutation.error),
     }),
-    [canUseCloudSync, cloudMutation, localMutation, target]
+    [canUseCloudSync, cloudMutation, localMutation, target, online]
   )
 }

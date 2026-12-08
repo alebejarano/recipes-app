@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Platform } from 'react-native'
 
 import { useStorageStrategy } from '@/features/storage/context/StorageStrategyContext'
 import { useStorageDataMode, type StorageScreenMode } from '@/features/storage/hooks/useStorageDataMode'
@@ -10,6 +11,7 @@ import { useRecipesList } from '@/features/recipes/hooks/useRecipesList'
 import { useDeleteLocalRecipe, useLocalRecipe, useLocalRecipesList, useUpdateLocalRecipe } from '@/features/recipes/hooks/useLocalRecipes'
 import { useUpdateRecipe } from '@/features/recipes/hooks/useUpdateRecipe'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
+import { useIsOnline } from '@/lib/useIsOnline'
 
 type RecipesListParams = {
   limit?: number
@@ -42,12 +44,14 @@ function isConnectivityError(error: unknown) {
 
 export function useStrategyRecipesList(params?: RecipesListParams, mode: StorageScreenMode = 'auth') {
   const { cloudSyncEnabled } = useStorageStrategy()
-  const { isStorageModeReady, shouldUseLocalData } = useStorageDataMode(mode)
+  const { isStorageModeReady, shouldUseLocalData: storageUsesLocalData } = useStorageDataMode(mode)
+  const shouldUseLocalData = storageUsesLocalData || (Platform.OS !== 'web' && cloudSyncEnabled)
   const cloudQuery = useRecipesList({
     ...params,
     enabled: isStorageModeReady && !shouldUseLocalData,
   })
-  const shouldFallbackToLocal = cloudSyncEnabled && isConnectivityError(cloudQuery.error)
+  const online = useIsOnline()
+  const shouldFallbackToLocal = cloudSyncEnabled && (!online || isConnectivityError(cloudQuery.error))
   const shouldReadLocal = shouldUseLocalData || shouldFallbackToLocal
   const localQuery = useLocalRecipesList({
     ...params,
@@ -63,9 +67,11 @@ export function useStrategyRecipesList(params?: RecipesListParams, mode: Storage
 
 export function useStrategyRecipe(id: string, mode: StorageScreenMode = 'auth') {
   const { cloudSyncEnabled } = useStorageStrategy()
-  const { isStorageModeReady, shouldUseLocalData } = useStorageDataMode(mode)
+  const { isStorageModeReady, shouldUseLocalData: storageUsesLocalData } = useStorageDataMode(mode)
+  const shouldUseLocalData = storageUsesLocalData || (Platform.OS !== 'web' && cloudSyncEnabled)
   const cloudQuery = useRecipe(id, { enabled: isStorageModeReady && !shouldUseLocalData })
-  const shouldFallbackToLocal = cloudSyncEnabled && isConnectivityError(cloudQuery.error)
+  const online = useIsOnline()
+  const shouldFallbackToLocal = cloudSyncEnabled && (!online || isConnectivityError(cloudQuery.error))
   const shouldReadLocal = shouldUseLocalData || shouldFallbackToLocal
   const localQuery = useLocalRecipe(id, {
     enabled: isStorageModeReady && (shouldReadLocal || cloudSyncEnabled),
@@ -83,7 +89,8 @@ export function useStrategyCreateRecipe(mode: StorageScreenMode = 'auth') {
 
 export function useStrategyUpdateRecipe(id: string, mode: StorageScreenMode = 'auth') {
   const { cloudSyncEnabled } = useStorageStrategy()
-  const { shouldUseLocalData } = useStorageDataMode(mode)
+  const { shouldUseLocalData: storageUsesLocalData } = useStorageDataMode(mode)
+  const shouldUseLocalData = storageUsesLocalData || Platform.OS !== 'web'
   const cloudMutation = useUpdateRecipe(id)
   const localMutation = useUpdateLocalRecipe(id)
   return shouldUseLocalData
@@ -110,7 +117,8 @@ export function useStrategyUpdateRecipe(id: string, mode: StorageScreenMode = 'a
 
 export function useStrategyDeleteRecipe(mode: StorageScreenMode = 'auth') {
   const { cloudSyncEnabled } = useStorageStrategy()
-  const { shouldUseLocalData } = useStorageDataMode(mode)
+  const { shouldUseLocalData: storageUsesLocalData } = useStorageDataMode(mode)
+  const shouldUseLocalData = storageUsesLocalData || Platform.OS !== 'web'
   const cloudMutation = useDeleteRecipe()
   const localMutation = useDeleteLocalRecipe()
 

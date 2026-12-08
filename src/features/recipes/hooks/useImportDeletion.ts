@@ -31,6 +31,7 @@ export function useImportDeletion(source: 'document' | 'managed', mode: StorageS
     const queryClient = useQueryClient()
     const { shouldUseLocalData } = useStorageDataMode(mode)
     return useMutation({
+        networkMode: 'always',
         mutationFn: (id: string) => deleteImport({ id, source, useLocalData: shouldUseLocalData }),
         onMutate: async () => {
             // A list/detail request started before deletion must not restore its

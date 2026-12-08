@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, type InfiniteData } from '@tanstack/react-query'
+import { onlineManager, useInfiniteQuery, type InfiniteData } from '@tanstack/react-query'
 
 import {
   type ManagedImport,
@@ -10,7 +10,8 @@ import {
   type CloudRecipeDocumentsCursor,
   type CloudRecipeDocumentsPage,
 } from '@/features/recipes/api/recipeDocumentsCloudRepo'
-import { listFreeImportLibraryMetadata } from '@/features/recipes/api/freeArchiveRepo'
+import { useFreeImportAccess } from '@/features/recipes/hooks/useFreeImportAccess'
+import { useIsOnline } from '@/lib/useIsOnline'
 import { listPendingLocalRecipeDocuments } from '@/features/recipes/storage/recipeDocumentStorage'
 import { useImportDeletion } from '@/features/recipes/hooks/useImportDeletion'
 import { useAuth } from '@/features/auth/context/AuthContext'
@@ -20,16 +21,13 @@ import { useStorageStrategy } from '@/features/storage/context/StorageStrategyCo
 const IMPORTS_KEY = ['recipes', 'imports', 'managed']
 
 export function useManagedImports(mode: StorageScreenMode = 'auth') {
+  const online = useIsOnline()
   const { isStorageModeReady, shouldUseLocalData } = useStorageDataMode(mode)
+  const readLocal = shouldUseLocalData || !online
   const { isAuthenticated, isLoaded, isPremium } = useStorageStrategy()
   const { user } = useAuth()
   const shouldRestrictCloudCache = mode === 'auth' && isAuthenticated && isLoaded && !isPremium
-  const activeImportsQuery = useQuery({
-    queryKey: ['recipes', 'library', 'free-active-imports'],
-    queryFn: listFreeImportLibraryMetadata,
-    enabled: shouldRestrictCloudCache,
-    retry: false,
-  })
+  const activeImportsQuery = useFreeImportAccess(shouldRestrictCloudCache)
   const query = useInfiniteQuery<
     CloudRecipeDocumentsPage<ManagedImport>,
     Error,
@@ -37,11 +35,14 @@ export function useManagedImports(mode: StorageScreenMode = 'auth') {
     string[],
     CloudRecipeDocumentsCursor | null
   >({
-    queryKey: [...IMPORTS_KEY, shouldUseLocalData ? 'local' : 'cloud', user?.id ?? 'guest'],
+    queryKey: [...IMPORTS_KEY, readLocal ? 'local' : 'cloud', user?.id ?? 'guest'],
     initialPageParam: null,
+    networkMode: 'always',
+    refetchOnReconnect: 'always',
+    staleTime: readLocal ? 0 : undefined,
     enabled: isStorageModeReady,
     queryFn: async ({ pageParam }) => {
-      if (shouldUseLocalData) {
+      if (readLocal || !onlineManager.isOnline()) {
         const localItems = await listManagedImports()
         // Free and public modes are device-local. Do not merge historical
         // cloud records here: Collection's Imports segment also reads the

@@ -160,7 +160,9 @@ async function purgeOrphanedLocalRecipeDocuments() {
       const file = new File(fileUri)
       if (file.exists) continue
     } catch {
-      // Treat unreadable entries as stale local records.
+      // Protected files and provider failures can be temporarily unreadable.
+      // A failed probe is not evidence that the file or import was deleted.
+      continue
     }
 
     await runSqlAsync('DELETE FROM recipe_documents WHERE id = ?;', [row.id])

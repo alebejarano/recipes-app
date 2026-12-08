@@ -1,8 +1,12 @@
+import { onlineManager } from '@tanstack/react-query';
+import { resetSyncBackoff, setSyncActive } from '@/features/sync/syncRunner';
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
 import { deleteImport } from '@/features/recipes/services/deleteImport'
 import { syncPendingRecipeDocuments, triggerRecipeSync } from '@/features/recipes/sync/recipeSync'
 import { setActiveLocalDataOwner } from '@/features/storage/localDataScope'
+import { updateRecipe } from '@/features/recipes/api/recipesRepo'
+import { listDirtyLocalRecipeRowsForSync } from '@/features/recipes/storage/localRecipesStorage'
 
 type Document = { id: string; cloudId: string | null; title: string; fileName: string; fileUri: string; fileSize: number; createdAt: string }
 const mockDocuments = new Map<string, Document>()
@@ -21,7 +25,7 @@ jest.mock('@/features/recipes/api/recipesRepo', () => ({
     ensureCloudRecipeImageUrl: jest.fn(), listRecipes: async () => [],
 }))
 jest.mock('@/features/recipes/storage/localRecipesStorage', () => ({
-    listDirtyLocalRecipeRowsForSync: async () => [], listLocalRecipeRowsForImageRepair: async () => [],
+    listDirtyLocalRecipeRowsForSync: jest.fn().mockResolvedValue([]), listLocalRecipeRowsForImageRepair: async () => [],
     mergeCloudRecipesIntoLocal: jest.fn(), markLocalRecipeSynced: jest.fn(), purgeLocalRecipeRow: jest.fn(),
 }))
 jest.mock('@/features/recipes/api/importsRepo', () => ({ uploadPremiumImport: (...args: unknown[]) => mockUpload(...args) }))
@@ -54,12 +58,16 @@ const fixture: Document = {
 }
 
 beforeEach(() => {
+        onlineManager.setOnline(true); setSyncActive(true); resetSyncBackoff();
     jest.clearAllMocks()
     setActiveLocalDataOwner('account-a')
     jest.mocked(AsyncStorage.getItem).mockResolvedValue('premium')
     mockDocuments.clear(); mockDeletedCloudIds.clear()
     mockDocuments.set(fixture.id, { ...fixture })
     mockListPage.mockResolvedValue({ items: [], nextCursor: null })
+    jest.mocked(listDirtyLocalRecipeRowsForSync).mockReset().mockResolvedValue([])
+    jest.mocked(updateRecipe).mockReset()
+    mockRestore.mockReset()
     mockCloudDelete.mockImplementation(async (id: string) => { mockDeletedCloudIds.add(id) })
     mockLocalDelete.mockImplementation(async (id: string) => { mockDocuments.delete(id) })
     mockGetDownloadUrl.mockImplementation(async (id: string) => {
@@ -113,3 +121,36 @@ it('preserves cached imports omitted from a list when there is no explicit delet
     expect(mockLocalDelete).not.toHaveBeenCalled()
     expect(mockDocuments.size).toBe(1)
 })
+
+it('downloads a cloud import even when an independent recipe edit cannot be uploaded', async () => {
+    jest.mocked(listDirtyLocalRecipeRowsForSync).mockResolvedValue([{
+        id: 'local-recipe', ownerUserId: 'account-a', cloudId: 'cloud-recipe', version: 1,
+        title: 'Broken recipe', ingredientsJson: '[]', foldersJson: '[]', mealTimesJson: '[]',
+        stepsText: null, imageUrl: null,
+    }] as never)
+    jest.mocked(updateRecipe).mockRejectedValue(new Error('Recipe validation failed'))
+    mockListPage.mockResolvedValue({ items: [{ ...fixture, id: 'new-cloud-import' }], nextCursor: null })
+    mockRestore.mockImplementation(async () => {
+        mockDocuments.set('downloaded', { ...fixture, id: 'downloaded', cloudId: 'new-cloud-import' })
+    })
+    await triggerRecipeSync()
+    expect(updateRecipe).toHaveBeenCalled()
+    expect(mockRestore).toHaveBeenCalledWith(expect.objectContaining({ cloudId: 'new-cloud-import', ownerUserId: 'account-a' }))
+    expect(mockDocuments.get('downloaded')?.fileUri).toBe('file:///fixture.pdf')
+})
+
+it('backs off failed downloads and permits an explicit retry to retrieve the file', async () => {
+    mockListPage.mockResolvedValue({ items: [{ ...fixture, id: 'new-cloud-import' }], nextCursor: null })
+    mockRestore.mockRejectedValueOnce(new Error('Storage service unavailable')).mockImplementation(async () => {
+        mockDocuments.set('downloaded', { ...fixture, id: 'downloaded', cloudId: 'new-cloud-import' })
+    })
+    await triggerRecipeSync()
+    expect(mockRestore).toHaveBeenCalledTimes(1)
+    await triggerRecipeSync()
+    expect(mockRestore).toHaveBeenCalledTimes(1)
+    await triggerRecipeSync({ force: true })
+    expect(mockRestore).toHaveBeenCalledTimes(2)
+    expect(mockDocuments.has('downloaded')).toBe(true)
+})
+
+afterEach(() => { setSyncActive(false); resetSyncBackoff(); onlineManager.setOnline(true); });

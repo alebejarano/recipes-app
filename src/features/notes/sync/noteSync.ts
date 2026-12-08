@@ -1,3 +1,5 @@
+import { onlineManager } from '@tanstack/react-query'
+import { createSyncRunner } from '@/features/sync/syncRunner'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
 import { createNote, deleteNoteById, listNotes, updateNote } from '@/features/notes/api/notesRepo'
@@ -11,8 +13,6 @@ import {
 import { supabase } from '@/lib/supabase'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
 
-let syncInFlight: Promise<void> | null = null
-let syncRequested = false
 const PLAN_KEY_PREFIX = 'subscription:plan:user:'
 
 async function hasPremiumSyncAccess(userId: string) {
@@ -57,6 +57,7 @@ function isDeleteAlreadyAppliedError(error: unknown) {
 }
 
 async function runNoteSync() {
+  if (!onlineManager.isOnline()) return
   const { data, error } = await supabase.auth.getSession()
   if (error) throw error
 
@@ -76,6 +77,7 @@ async function runNoteSync() {
   }
 
   for (const row of dirtyRows) {
+    if (!onlineManager.isOnline()) return
     if (!(await hasPremiumSyncAccess(userId))) return
     if (row.ownerUserId !== userId) continue
 
@@ -129,7 +131,7 @@ async function runNoteSync() {
           success_count: noteSyncSuccessCount,
           failure_count: noteSyncFailureCount,
         })
-        return
+        throw rowError
       }
       continue
     }
@@ -144,41 +146,22 @@ async function runNoteSync() {
     })
   }
 
-  try {
-    const cloudNotes = await listNotes({ limit: 1000 })
-    // A cancellation may land while this request is in flight. A restricted
-    // Free response is not an authoritative deletion list for local notes.
-    if (!(await hasPremiumSyncAccess(userId))) return
-    await mergeCloudNotesIntoLocal({
-      ownerUserId: userId,
-      cloudNotes,
-    })
-  } catch (pullError) {
-    if (isConnectivityError(pullError)) return
-    throw pullError
-  }
+  if (noteSyncFailureCount > 0) throw new Error('Pending notes could not be synchronized')
+
+  const cloudNotes = await listNotes({ limit: 1000 })
+  // A cancellation may land while this request is in flight. A restricted
+  // Free response is not an authoritative deletion list for local notes.
+  if (!(await hasPremiumSyncAccess(userId))) return
+  await mergeCloudNotesIntoLocal({
+    ownerUserId: userId,
+    cloudNotes,
+  })
 }
 
-export function triggerNoteSync() {
-  syncRequested = true
-  if (syncInFlight) return syncInFlight
-
-  syncInFlight = (async () => {
-    try {
-      do {
-        syncRequested = false
-        await runNoteSync().catch((error) => {
-          logOperationalEvent('sync_retry_failed', {
-            operation: 'sync_notes',
-            entity: 'note',
-            category: getErrorCategory(error),
-          })
-        })
-      } while (syncRequested)
-    } finally {
-      syncInFlight = null
-    }
-  })()
-
-  return syncInFlight
-}
+export const triggerNoteSync = createSyncRunner(
+  runNoteSync,
+  (error) => logOperationalEvent('sync_retry_failed', {
+    operation: 'sync_notes', entity: 'note', category: getErrorCategory(error),
+  }),
+  'notes'
+)

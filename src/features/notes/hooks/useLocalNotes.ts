@@ -23,6 +23,7 @@ type LocalNotesListParams = {
 export function useLocalNotesList(params?: LocalNotesListParams) {
   const { user } = useAuth()
   return useQuery<LocalNote[]>({
+    networkMode: 'always',
     queryKey: [...LIST_KEY, user?.id ?? 'guest', params?.limit ?? 200, params?.search ?? ''],
     queryFn: () => listLocalNotes(params),
     enabled: params?.enabled ?? true,
@@ -32,6 +33,7 @@ export function useLocalNotesList(params?: LocalNotesListParams) {
 export function useLocalNote(id: string, options?: { enabled?: boolean; matchCloudId?: boolean }) {
   const { user } = useAuth()
   return useQuery<LocalNote | null>({
+    networkMode: 'always',
     queryKey: ['notes', 'local', 'detail', user?.id ?? 'guest', options?.matchCloudId ? 'any' : 'id', id],
     queryFn: () => options?.matchCloudId ? getLocalNoteByIdOrCloudId(id) : getLocalNote(id),
     enabled: Boolean(id) && (options?.enabled ?? true),
@@ -42,6 +44,7 @@ export function useCreateLocalNote() {
   const qc = useQueryClient()
   const captureAnalyticsEvent = useAnalyticsCapture()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (input: { title: string; content: string; pinnedAt?: string | null }) =>
       createLocalNote(input),
     onSuccess: () => {
@@ -58,6 +61,7 @@ export function useUpdateLocalNote(id: string) {
   const { user } = useAuth()
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (input: { title?: string; content?: string; pinnedAt?: string | null }) =>
       updateLocalNote(id, input),
     onSuccess: (note) => {
@@ -74,6 +78,7 @@ export function useDeleteLocalNote() {
   const { user } = useAuth()
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (id: string) => deleteLocalNote(id),
     onSuccess: (_data, id) => {
       const ownerScope = user?.id ?? 'guest'

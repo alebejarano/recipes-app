@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
+import { onlineManager } from '@tanstack/react-query'
 
 import { supabase } from '@/lib/supabase'
 import type { ConversionReferenceData, ConversionIngredient, IngredientFamily, IngredientUnitWeight, RecipeUnit } from '@/features/recipes/utils/ingredientMeasurements'
@@ -32,6 +33,10 @@ async function cachedReference() {
 /** Fetches each reference collection once, then only the weights for its resolved ingredient IDs. */
 export async function fetchConversionReference(): Promise<ConversionReferenceData> {
     const cached = await cachedReference()
+    if (!onlineManager.isOnline()) {
+        if (cached) return cached
+        throw new Error('Conversion reference is unavailable offline')
+    }
     try {
         const [unitsResult, ingredientsResult, familiesResult] = await Promise.all([
             supabase.from('recipe_units').select('id, dimension, system, name, symbol, aliases, to_base_factor').eq('is_active', true),

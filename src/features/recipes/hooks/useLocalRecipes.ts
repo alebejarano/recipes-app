@@ -26,6 +26,7 @@ type LocalRecipesListParams = {
 export function useLocalRecipesList(params?: LocalRecipesListParams) {
   const { user } = useAuth()
   return useQuery<LocalRecipe[]>({
+    networkMode: 'always',
     queryKey: [...LIST_KEY, user?.id ?? 'guest', params?.limit ?? 200, params?.search ?? ''],
     queryFn: () => listLocalRecipes(params),
     enabled: params?.enabled ?? true,
@@ -35,6 +36,7 @@ export function useLocalRecipesList(params?: LocalRecipesListParams) {
 export function useLocalRecipe(id: string, options?: { enabled?: boolean; matchCloudId?: boolean }) {
   const { user } = useAuth()
   return useQuery<LocalRecipe | null>({
+    networkMode: 'always',
     queryKey: ['recipes', 'local', 'detail', user?.id ?? 'guest', options?.matchCloudId ? 'any' : 'id', id],
     queryFn: () => options?.matchCloudId ? getLocalRecipeByIdOrCloudId(id) : getLocalRecipe(id),
     enabled: Boolean(id) && (options?.enabled ?? true),
@@ -47,6 +49,7 @@ export function useCreateLocalRecipe() {
   const qc = useQueryClient()
   const captureAnalyticsEvent = useAnalyticsCapture()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (values: RecipeFormSubmitValues) => createLocalRecipe(values, { plan }),
     onSuccess: () => {
       captureAnalyticsEvent('recipe_created', {
@@ -66,6 +69,7 @@ export function useUpdateLocalRecipe(id: string) {
   const plan = isPremium ? 'premium' : 'free'
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (values: RecipeFormSubmitValues) => updateLocalRecipe(id, values, { plan }),
     onSuccess: (recipe) => {
       const ownerScope = user?.id ?? 'guest'
@@ -82,6 +86,7 @@ export function useDeleteLocalRecipe() {
   const { user } = useAuth()
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (id: string) => deleteLocalRecipe(id),
     onSuccess: (_data, id) => {
       const ownerScope = user?.id ?? 'guest'

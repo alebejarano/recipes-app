@@ -14,6 +14,7 @@ const LIST_KEY = ['folders', 'local', 'list']
 export function useLocalFoldersList() {
   const { user } = useAuth()
   return useQuery<Folder[]>({
+    networkMode: 'always',
     queryKey: [...LIST_KEY, user?.id ?? 'guest'],
     queryFn: () => listLocalFoldersRepo(),
   })
@@ -22,6 +23,7 @@ export function useLocalFoldersList() {
 export function useCreateLocalFolder() {
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (input: { name: string; emoji?: string | null }) => createLocalFolderRepo(input),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: LIST_KEY })
@@ -32,6 +34,7 @@ export function useCreateLocalFolder() {
 export function useUpdateLocalFolder() {
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (input: { id: string; name: string; emoji?: string | null }) =>
       updateLocalFolderRepo(input),
     onSuccess: () => {
@@ -43,6 +46,7 @@ export function useUpdateLocalFolder() {
 export function useDeleteLocalFolder() {
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (id: string) => deleteLocalFolderRepo(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: LIST_KEY })

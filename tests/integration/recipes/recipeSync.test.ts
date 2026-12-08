@@ -1,3 +1,5 @@
+import { onlineManager } from '@tanstack/react-query';
+import { resetSyncBackoff, setSyncActive } from '@/features/sync/syncRunner';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { waitFor } from '@testing-library/react-native';
 import { supabase } from '@/lib/supabase';
@@ -90,6 +92,7 @@ const baseRow = {
 
 describe('recipe sync', () => {
     beforeEach(() => {
+        onlineManager.setOnline(true); setSyncActive(true); resetSyncBackoff();
         mockAuthSession.mockResolvedValue({ data: { session: { user: { id: 'user-1' } } }, error: null });
         mockStorage.getItem.mockResolvedValue('premium');
         mockDirtyRows.mockResolvedValue([]);
@@ -178,3 +181,5 @@ describe('recipe sync', () => {
         expect(mockCreate).toHaveBeenCalledTimes(1);
     });
 });
+
+afterEach(() => { setSyncActive(false); resetSyncBackoff(); onlineManager.setOnline(true); });

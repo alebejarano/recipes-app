@@ -13,6 +13,7 @@ const USAGE_KEY = ['recipes', 'pdfs', 'usage']
 
 export function usePdfUsageSummary() {
   return useQuery({
+    networkMode: 'always',
     queryKey: USAGE_KEY,
     queryFn: getPdfUsageSummary,
   })
@@ -20,6 +21,7 @@ export function usePdfUsageSummary() {
 
 export function useRecipePdfAttachments(recipeId: string) {
   return useQuery<RecipePdfAttachment[]>({
+    networkMode: 'always',
     queryKey: ['recipes', 'pdfs', recipeId],
     queryFn: () => listRecipePdfAttachments(recipeId),
     enabled: Boolean(recipeId),
@@ -29,6 +31,7 @@ export function useRecipePdfAttachments(recipeId: string) {
 export function useAddRecipePdfAttachment(recipeId: string) {
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (file: PendingPdfAttachment) =>
       addRecipePdfAttachment({
         recipeId,
@@ -46,6 +49,7 @@ export function useAddRecipePdfAttachment(recipeId: string) {
 export function useDeleteRecipePdfAttachment(recipeId: string) {
   const qc = useQueryClient()
   return useMutation({
+    networkMode: 'always',
     mutationFn: (id: string) => deleteRecipePdfAttachment(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['recipes', 'pdfs', recipeId] })

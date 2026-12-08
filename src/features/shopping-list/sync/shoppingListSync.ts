@@ -1,3 +1,5 @@
+import { onlineManager } from '@tanstack/react-query'
+import { createSyncRunner } from '@/features/sync/syncRunner'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
 import { getCloudShoppingList, saveCloudShoppingList } from '@/features/shopping-list/api/shoppingListCloudRepo'
@@ -11,14 +13,9 @@ import { supabase } from '@/lib/supabase'
 import { getErrorCategory, logOperationalEvent } from '@/lib/productionLogger'
 
 const PLAN_KEY_PREFIX = 'subscription:plan:user:'
-let syncInFlight: Promise<void> | null = null
-
-function isConnectivityError(error: unknown) {
-  const message = error instanceof Error ? error.message.toLowerCase() : ''
-  return message.includes('network') || message.includes('failed to fetch') || message.includes('timeout')
-}
 
 async function runShoppingListSync() {
+  if (!onlineManager.isOnline()) return
   const { data, error } = await supabase.auth.getSession()
   if (error) throw error
   const userId = data.session?.user.id
@@ -49,21 +46,10 @@ async function runShoppingListSync() {
   }
 }
 
-export function triggerShoppingListSync() {
-  if (syncInFlight) return syncInFlight
-
-  syncInFlight = runShoppingListSync()
-    .catch((error) => {
-      logOperationalEvent('sync_retry_failed', {
-        operation: 'sync_shopping_list',
-        entity: 'shopping_list',
-        category: getErrorCategory(error),
-      })
-      if (!isConnectivityError(error)) return
-    })
-    .finally(() => {
-      syncInFlight = null
-    })
-
-  return syncInFlight
-}
+export const triggerShoppingListSync = createSyncRunner(
+  runShoppingListSync,
+  (error) => logOperationalEvent('sync_retry_failed', {
+    operation: 'sync_shopping_list', entity: 'shopping_list', category: getErrorCategory(error),
+  }),
+  'shopping-list'
+)

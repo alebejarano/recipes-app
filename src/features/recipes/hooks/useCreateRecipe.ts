@@ -1,5 +1,6 @@
 // src/features/recipes/hooks/useCreateRecipe.ts
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Platform } from 'react-native'
 
 import { useAnalyticsCapture } from '@/features/analytics/events'
 import { useAuth } from '@/features/auth/context/AuthContext'
@@ -19,11 +20,13 @@ export function useCreateRecipe(mode: StorageScreenMode = 'auth') {
   const { shouldUseLocalData } = useStorageDataMode(mode)
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (input: RecipeFormSubmitValues) => {
       // The durable row is also the outbox entry. Persist its entity ID and
       // complete payload before any request, including image upload.
       const local = await createLocalRecipe(input, { plan: isPremium ? 'premium' : 'free', ownerUserId: user?.id ?? null })
-      if (shouldUseLocalData || !cloudSyncEnabled || !user) return local
+      // Native saves finish with SQLite. The worker owns all cloud requests.
+      if (Platform.OS !== 'web' || shouldUseLocalData || !cloudSyncEnabled || !user) return local
       try {
         const recipe = await createRecipe({
           ...input, imageUrl: await ensureCloudRecipeImageUrl(local.imageUrl),
