@@ -12,10 +12,12 @@ import { createThemedStyles } from '@/styles/createStyles'
 import { theme } from '@/styles/theme'
 
 export default function RecipeDocumentsSegment({
+  header,
   bottomPadding,
   mode = 'auth',
   sortBy = 'recent',
 }: {
+  header?: React.ReactNode
   bottomPadding: number
   mode?: 'auth' | 'public'
   sortBy?: 'recent' | 'largest' | 'oldest'
@@ -140,6 +142,7 @@ export default function RecipeDocumentsSegment({
 
   const content = (
     <>
+      {header}
       <Text style={styles.helper}>{t('collections.documentsSegment.helper')}</Text>
 
       {!docsQuery.isLoading && availabilityNotice && !(docsQuery.isError && data.length === 0) ? (
@@ -308,9 +311,8 @@ export default function RecipeDocumentsSegment({
     </>
   )
 
-  // The helper, availability message and empty-state action all need to move
-  // together when display scaling or larger text makes them taller than the
-  // available viewport. Reserve the same tab-bar space as the populated list.
+  // Include the screen header and tabs so larger text or display scaling cannot
+  // consume the empty state's viewport. Keep the action clear of the tab bar.
   if (data.length === 0) {
     return (
       <ScrollView

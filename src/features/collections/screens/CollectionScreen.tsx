@@ -378,8 +378,9 @@ export default function CollectionsScreen({ mode }: CollectionsScreenProps) {
     showSnackbar(t('collections.snackbar.folderCreated'))
   }
 
-  return (
-    <Screen scroll={false} contentStyle={styles.screenContent}>
+  const isDocumentsSegment = segment === 'recipes' && recipeSegment === 'documents'
+  const header = (
+    <>
       {/* Header */}
       <View style={styles.headerRow}>
         <View style={styles.headerText}>
@@ -459,17 +460,24 @@ export default function CollectionsScreen({ mode }: CollectionsScreenProps) {
         />
       ) : null}
 
+      {segment === 'recipes' && isPublic ? (
+        <View style={styles.helperSection}>
+          <Text style={styles.publicHint}>{t('collections.detail.publicHint')}</Text>
+        </View>
+      ) : null}
+    </>
+  )
+
+  return (
+    <Screen scroll={false} contentStyle={styles.screenContent}>
+      {isDocumentsSegment ? null : header}
+
       {/* Segment content */}
       {segment === 'recipes' ? (
         <>
-          {isPublic ? (
-            <View style={styles.helperSection}>
-              <Text style={styles.publicHint}>{t('collections.detail.publicHint')}</Text>
-            </View>
-          ) : null}
-
           {recipeSegment === 'documents' ? (
             <RecipeDocumentsSegment
+              header={header}
               bottomPadding={bottomPadding}
               mode={isPublic ? 'public' : resolvedMode}
               sortBy={sort === 'largest' || sort === 'oldest' ? sort : 'recent'}

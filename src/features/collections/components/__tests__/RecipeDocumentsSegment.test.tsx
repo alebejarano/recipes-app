@@ -1,8 +1,9 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native'
-import { StyleSheet } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
 import { router } from 'expo-router'
 
 import RecipeDocumentsSegment from '../RecipeDocumentsSegment'
+import RecipeSegmentedTabs from '../RecipeSegmentedTabs'
 import { useRecipeDocuments } from '@/features/recipes/hooks/useRecipeDocuments'
 import { en } from '@/localization/translations/en'
 
@@ -67,7 +68,7 @@ it('offers retrieval for missing downloads, prevents repeated taps, and clears a
     mockQuery.mockReturnValue({ ...mockQuery(), data: [savedFile], availabilityNotice: 'not-downloaded', canRetryRetrieval: true, retryRetrieval: retry })
     const view = await render(<RecipeDocumentsSegment bottomPadding={0} />)
     expect(view.getByText(text.availability['not-downloaded'].title)).toBeTruthy()
-    fireEvent.press(view.getByRole('button', { name: text.retryRetrieval }))
+    await fireEvent.press(view.getByRole('button', { name: text.retryRetrieval }))
     await waitFor(() => expect(view.getByRole('button', { name: text.retrieving })).toBeDisabled())
     expect(retry).toHaveBeenCalledTimes(1)
     mockQuery.mockReturnValue({ ...mockQuery(), availabilityNotice: null })
@@ -86,13 +87,32 @@ it.each([
     { mode: 'auth' as const, pathname: '/(auth)/recipes/create' },
     { mode: 'public' as const, pathname: '/(public)/recipes/create' },
 ])('keeps the empty-state import button inside a scrollable area with bottom clearance in $mode mode', async ({ mode, pathname }) => {
-    const view = await render(<RecipeDocumentsSegment bottomPadding={120} mode={mode} />)
+    const changeSegment = jest.fn()
+    const view = await render(
+        <RecipeDocumentsSegment
+            bottomPadding={120}
+            mode={mode}
+            header={
+                <View>
+                    <Text>{en.collections.title}</Text>
+                    <RecipeSegmentedTabs value="documents" onChange={changeSegment} />
+                    {mode === 'public' ? <Text>{en.collections.detail.publicHint}</Text> : null}
+                </View>
+            }
+        />
+    )
     const scroll = view.getByTestId('imports-empty-scroll')
     expect(StyleSheet.flatten(scroll.props.style)).toMatchObject({ flex: 1, minHeight: 0 })
     expect(StyleSheet.flatten(scroll.props.contentContainerStyle)).toMatchObject({ flexGrow: 1, paddingBottom: 120 })
+    expect(within(scroll).getByText(en.collections.title)).toBeTruthy()
+    if (mode === 'public') {
+        expect(within(scroll).getByText(en.collections.detail.publicHint)).toBeTruthy()
+    }
+    await fireEvent.press(within(scroll).getByText(en.collections.tabs.folders))
+    expect(changeSegment).toHaveBeenCalledWith('folders')
     expect(within(scroll).getByText(text.helper)).toBeTruthy()
     expect(within(scroll).getByText(text.emptyBody)).toBeTruthy()
-    fireEvent.press(within(scroll).getByRole('button', { name: text.importA11y }))
+    await fireEvent.press(within(scroll).getByRole('button', { name: text.importA11y }))
     expect(router.push).toHaveBeenCalledWith(expect.objectContaining({ pathname, params: expect.objectContaining({ entry: 'pdf' }) }))
 })
 
