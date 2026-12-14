@@ -16,6 +16,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import Button from '@/components/Button'
 import RecipeLinkImportForm from '@/features/recipes/components/RecipeLinkImportForm'
+import RecipeUrlScanButton from '@/features/recipes/components/RecipeUrlScanButton'
 import { useTranslation } from '@/localization'
 import { createThemedStyles } from '@/styles/createStyles'
 
@@ -128,7 +129,7 @@ export default function CreateRecipeScreen({
   const segments = useSegments()
   const routeMode = segments[0] === '(public)' ? 'public' : 'auth'
   const { shouldUseLocalData } = useStorageDataMode(routeMode)
-  const { isPremium } = useStorageStrategy()
+  const { isPremium, isLoaded } = useStorageStrategy()
   const importPlan = isPremium ? 'premium' : 'free'
 
   const isOnboarding = variant === 'onboarding'
@@ -157,8 +158,8 @@ export default function CreateRecipeScreen({
   const documentFormRef = useRef<RecipeDocumentFormHandle>(null)
 
   const screenTitle = useMemo(
-    () => titleOverride ?? (isOnboarding ? t('recipes.create.firstRecipe') : t('recipes.create.createRecipe')),
-    [isOnboarding, t, titleOverride]
+    () => titleOverride ?? (entryMode === 'url' ? t('recipes.extraction.scanUrl') : isOnboarding ? t('recipes.create.firstRecipe') : t('recipes.create.createRecipe')),
+    [entryMode, isOnboarding, t, titleOverride]
   )
 
   const submitLabel = useMemo(
@@ -202,6 +203,11 @@ export default function CreateRecipeScreen({
     return nextValues
   }, [requestedFolder])
   const initialValues = initialRecipeValues ?? defaultInitialValues
+
+  const requireUrlScanPremium = () => router.push({
+    pathname: premiumPath,
+    params: { returnTo: `${createPath}?entry=url${requestedFolder ? `&folder=${encodeURIComponent(requestedFolder)}` : ''}` },
+  })
 
   const handleBack = useCallback(() => {
     if (isSaving) return
@@ -477,7 +483,7 @@ export default function CreateRecipeScreen({
               styles.scrollContent,
               largeScreen.pagePaddingStyle,
               {
-                paddingBottom: entryMode
+                paddingBottom: entryMode && entryMode !== 'url'
                   ? insets.bottom + FOOTER_HEIGHT + FOOTER_EXTRA_BOTTOM_PADDING + 24
                   : insets.bottom + 24,
               },
@@ -492,7 +498,7 @@ export default function CreateRecipeScreen({
                 <View style={styles.header}>
                   <Text style={styles.title}>{screenTitle}</Text>
                   <Text style={styles.subtitle}>
-                    {subtitleOverride ?? (entryMode === 'url' ? t('recipes.extraction.linkHelp') : entryMode === 'pdf'
+                    {subtitleOverride ?? (entryMode === 'url' ? t('recipes.extraction.linkIntro') : entryMode === 'pdf'
                       ? t('recipes.create.importSubtitle')
                       : folderContextMessage ?? t('recipes.create.scratchSubtitle'))}
                   </Text>
@@ -505,8 +511,10 @@ export default function CreateRecipeScreen({
                 ) : null}
 
                 {entryMode === 'url' ? (
-                  <RecipeLinkImportForm onRequirePremium={() => router.push({ pathname: premiumPath as never,
-                    params: { returnTo: `${createPath}?entry=url` } })} />
+                  <RecipeLinkImportForm
+                    onRequirePremium={requireUrlScanPremium}
+                    onImportFile={() => setEntryMode('pdf')}
+                  />
                 ) : entryMode === 'pdf' ? (
                   <RecipeDocumentForm
                     ref={documentFormRef}
@@ -557,13 +565,16 @@ export default function CreateRecipeScreen({
                   >
                     {t('recipes.create.chooseFile')}
                   </Button>
-                  {!isOnboarding && routeMode === 'auth' ? <Button variant="secondary" size="lg" onPress={() => setEntryMode('url')}
-                    icon={<Feather name="link" size={18} style={styles.choiceIconSecondary} />}>
-                    {t('recipes.extraction.pasteLink')}
-                  </Button> : null}
                   <Text style={styles.choiceHelperText}>
                     {t('recipes.create.chooseHelper')}
                   </Text>
+                  {!isOnboarding && routeMode === 'auth' ? (
+                    <RecipeUrlScanButton
+                      isPremium={isPremium}
+                      isReady={isLoaded}
+                      onPress={isPremium ? () => setEntryMode('url') : requireUrlScanPremium}
+                    />
+                  ) : null}
                 </View>
               </View>
             )}

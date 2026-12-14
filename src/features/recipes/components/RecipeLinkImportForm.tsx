@@ -1,6 +1,6 @@
 import { router } from 'expo-router'
 import React, { useEffect, useRef, useState } from 'react'
-import { Text, TextInput, View } from 'react-native'
+import { Keyboard, Text, TextInput, View } from 'react-native'
 
 import Button from '@/components/Button'
 import { useAuth } from '@/features/auth/context/AuthContext'
@@ -14,23 +14,29 @@ import { useStorageStrategy } from '@/features/storage/context/StorageStrategyCo
 import { useTranslation } from '@/localization'
 import { createThemedStyles } from '@/styles/createStyles'
 
-export default function RecipeLinkImportForm({ onRequirePremium }: { onRequirePremium: () => void }) {
+type RecipeLinkImportFormProps = {
+    onRequirePremium: () => void
+    onImportFile: () => void
+}
+
+export default function RecipeLinkImportForm({ onRequirePremium, onImportFile }: RecipeLinkImportFormProps) {
     const { t } = useTranslation()
     const { user } = useAuth()
-    const { isPremium } = useStorageStrategy()
+    const { isPremium, isLoaded } = useStorageStrategy()
     const [url, setUrl] = useState('')
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const inFlight = useRef(false)
     const mounted = useRef(true)
+    const canScan = isPremium && Boolean(user)
     useEffect(() => {
         mounted.current = true
         return () => { mounted.current = false }
     }, [])
 
     const submit = async () => {
-        if (inFlight.current) return
-        if (!isPremium || !user) {
+        if (inFlight.current || !isLoaded) return
+        if (!canScan || !user) {
             onRequirePremium()
             return
         }
@@ -40,10 +46,11 @@ export default function RecipeLinkImportForm({ onRequirePremium }: { onRequirePr
             return
         }
         if (!isRecipeExtractionConfigured()) {
-            setError(t('recipes.documentDetail.extractionUnavailableBody'))
+            setError(t('recipes.extraction.linkUnavailable'))
             return
         }
         inFlight.current = true
+        Keyboard.dismiss()
         setIsSubmitting(true)
         setError(null)
         try {
@@ -72,24 +79,31 @@ export default function RecipeLinkImportForm({ onRequirePremium }: { onRequirePr
                 onChangeText={(value) => { setUrl(value); setError(null) }}
                 placeholder="https://…"
                 placeholderTextColor={styles.helper.color}
-                style={styles.input}
+                style={[styles.input, error ? styles.inputError : null]}
                 autoCapitalize="none"
                 autoCorrect={false}
+                autoComplete="url"
                 keyboardType="url"
                 maxLength={2048}
-                editable={!isSubmitting}
+                editable={isLoaded && canScan && !isSubmitting}
+                accessibilityState={{ disabled: !isLoaded || !canScan || isSubmitting }}
                 returnKeyType="go"
                 onSubmitEditing={() => void submit()}
             />
-            <Text style={styles.helper}>{t('recipes.extraction.linkHelp')}</Text>
-            {error ? <Text selectable accessibilityRole="alert" style={styles.helper}>{error}</Text> : null}
+            <Text style={styles.helper}>{t(canScan ? 'recipes.extraction.linkHelp' : 'recipes.extraction.linkPremiumHelp')}</Text>
+            {canScan ? <Text style={styles.helper}>{t('recipes.extraction.linkCreditNote')}</Text> : null}
+            {error ? <Text selectable accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
             <Button
                 onPress={() => void submit()}
-                loading={isSubmitting}
-                disabled={isSubmitting}
-                variant={isPremium ? 'primary' : 'premium'}
+                loading={isSubmitting || !isLoaded}
+                loadingLabel={t(isLoaded ? 'recipes.extraction.startingScan' : 'recipes.extraction.checkingPlan')}
+                disabled={canScan && !url.trim()}
+                variant={canScan ? 'primary' : 'premium'}
             >
-                {t(isPremium ? 'recipes.documentDetail.extractRecipe' : 'recipes.documentDetail.unlockRecipeExtraction')}
+                {t(canScan ? 'recipes.extraction.scanRecipe' : 'recipes.extraction.unlockUrlScan')}
+            </Button>
+            <Button variant="ghost" onPress={onImportFile} disabled={isSubmitting}>
+                {t('recipes.extraction.scanFileInstead')}
             </Button>
         </View>
     )
@@ -101,4 +115,6 @@ const styles = createThemedStyles((theme) => ({
     input: { ...theme.textVariants.body, color: theme.colors.foreground, borderColor: theme.colors.border, borderWidth: 1,
         borderRadius: theme.radii.lg, padding: theme.spacing.md, minHeight: 48 },
     helper: { ...theme.textVariants.body, color: theme.colors.mutedForeground },
+    error: { ...theme.textVariants.body, color: theme.colors.destructive },
+    inputError: { borderColor: theme.colors.destructive },
 }))

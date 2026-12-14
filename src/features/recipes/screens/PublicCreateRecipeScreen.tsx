@@ -13,6 +13,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import Button from '@/components/Button'
+import RecipeUrlScanButton from '@/features/recipes/components/RecipeUrlScanButton'
 import { createThemedStyles } from '@/styles/createStyles'
 
 import { useCreateLocalFolder, useLocalFoldersList } from '@/features/folders/hooks/useLocalFolders'
@@ -521,6 +522,13 @@ export default function PublicCreateRecipeScreen({
                   <Text style={styles.choiceHelperText}>
                     {t('recipes.create.chooseHelper')}
                   </Text>
+                  <RecipeUrlScanButton
+                    isPremium={false}
+                    onPress={() => router.push({
+                      pathname: '/(public)/premium',
+                      params: { returnTo: createPath },
+                    })}
+                  />
                 </View>
               </View>
             )}
