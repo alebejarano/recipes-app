@@ -133,9 +133,14 @@ export default function CreateRecipeScreen({
   const importPlan = isPremium ? 'premium' : 'free'
 
   const isOnboarding = variant === 'onboarding'
-  const [entryMode, setEntryMode] = useState<CreateRecipeImportEntry | null>(
+  const [selectedEntryMode, setEntryMode] = useState<CreateRecipeImportEntry | null>(
     isOnboarding ? 'scratch' : entry ?? null
   )
+  // Pricing returns to entry=url even when dismissed without upgrading.
+  // Recheck access on every render before exposing the URL form.
+  const entryMode = selectedEntryMode === 'url' && (!isLoaded || !isPremium)
+    ? null
+    : selectedEntryMode
   const [isUnitPickerOpen, setIsUnitPickerOpen] = useState(false)
   const [limitModalType, setLimitModalType] = useState<PlanLimitReachedType | null>(null)
   const [pendingRetry, setPendingRetry] = useState<PendingLimitRetry | null>(null)

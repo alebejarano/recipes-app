@@ -83,7 +83,7 @@ it('opens URL scanning from the premium source picker and offers the existing fi
     expect(createRecipeExtraction).not.toHaveBeenCalled()
 })
 
-it('takes a free account directly to Pro and returns to URL scanning after upgrading', async () => {
+it('returns a free account to the source picker when leaving Pro without upgrading', async () => {
     mockPremium = false
     mockParams = { folder: 'Family recipes' }
     const screen = await render(<CreateRecipeScreen />)
@@ -94,6 +94,12 @@ it('takes a free account directly to Pro and returns to URL scanning after upgra
         pathname: '/(auth)/premium',
         params: { returnTo: '/(auth)/recipes/create?entry=url&folder=Family%20recipes' },
     })
+
+    // Pricing's Back button replaces the route with its entry=url returnTo.
+    await screen.rerender(<CreateRecipeScreen key="returned-from-pricing" entry="url" />)
+    expect(screen.queryByLabelText(en.recipes.extraction.linkLabel)).toBeNull()
+    expect(screen.getByText(en.recipes.create.chooseTitle)).toBeTruthy()
+    expect(screen.getByText(en.recipes.extraction.unlockUrlScan)).toBeTruthy()
     expect(createRecipeExtraction).not.toHaveBeenCalled()
 })
 
@@ -108,11 +114,41 @@ it('waits for the plan before navigating from the source picker', async () => {
 it('keeps URL deep links gated when a free account bypasses the picker', async () => {
     mockPremium = false
     const screen = await render(<CreateRecipeScreen entry="url" />)
-    expect(screen.getByLabelText(en.recipes.extraction.linkLabel)).toHaveProp('editable', false)
+    expect(screen.queryByLabelText(en.recipes.extraction.linkLabel)).toBeNull()
+    expect(screen.getByText(en.recipes.create.chooseTitle)).toBeTruthy()
     await fireEvent.press(screen.getByText(en.recipes.extraction.unlockUrlScan))
     expect(router.push).toHaveBeenCalledWith({
         pathname: '/(auth)/premium', params: { returnTo: '/(auth)/recipes/create?entry=url' },
     })
+    expect(createRecipeExtraction).not.toHaveBeenCalled()
+})
+
+it('opens the requested URL form only after the plan is loaded and premium is active', async () => {
+    mockLoaded = false
+    const screen = await render(<CreateRecipeScreen entry="url" />)
+    expect(screen.queryByLabelText(en.recipes.extraction.linkLabel)).toBeNull()
+
+    mockLoaded = true
+    mockPremium = false
+    await screen.rerender(<CreateRecipeScreen entry="url" />)
+    expect(screen.queryByLabelText(en.recipes.extraction.linkLabel)).toBeNull()
+
+    mockPremium = true
+    await screen.rerender(<CreateRecipeScreen entry="url" />)
+    expect(screen.getByLabelText(en.recipes.extraction.linkLabel)).toHaveProp('editable', true)
+    expect(router.push).not.toHaveBeenCalled()
+    expect(createRecipeExtraction).not.toHaveBeenCalled()
+})
+
+it('hides an open URL form if the account loses premium access', async () => {
+    const screen = await render(<CreateRecipeScreen />)
+    await fireEvent.press(screen.getByText(en.recipes.extraction.scanUrl))
+    expect(screen.getByLabelText(en.recipes.extraction.linkLabel)).toBeTruthy()
+
+    mockPremium = false
+    await screen.rerender(<CreateRecipeScreen />)
+    expect(screen.queryByLabelText(en.recipes.extraction.linkLabel)).toBeNull()
+    expect(screen.getByText(en.recipes.create.chooseTitle)).toBeTruthy()
     expect(createRecipeExtraction).not.toHaveBeenCalled()
 })
 
