@@ -41,14 +41,15 @@ it('passes attribution and recipe notes to the existing editable save form', asy
 it('offers a file fallback for a paid preview', async () => {
     const screen = await mount({ ...base, failure: { code: 'source_requires_full_access', message: 'Preview' } })
     expect(await screen.findByText('recipes.extraction.failurePaywall')).toBeTruthy()
+    expect(screen.queryByText('recipes.extraction.retryLink')).toBeNull()
     await fireEvent.press(screen.getByText('recipes.extraction.scanFileInstead'))
     expect(router.replace).toHaveBeenCalledWith({ pathname: '/(auth)/recipes/create', params: { entry: 'pdf' } })
     expect(createRecipeExtraction).not.toHaveBeenCalled()
 })
 
-it('explicitly retries temporary failures with the original submission key', async () => {
+it.each(['url_fetch_failed', 'provider_error', 'incomplete_recipe_source'])('explicitly retries %s with the original submission key', async (code) => {
     jest.mocked(createRecipeExtraction).mockResolvedValue({ ...base, status: 'queued', failure: null })
-    const screen = await mount(base)
+    const screen = await mount({ ...base, failure: { code, message: 'Import failed' } })
     await fireEvent.press(await screen.findByText('recipes.extraction.retryLink'))
     await waitFor(() => expect(createRecipeExtraction).toHaveBeenCalledWith({ sourceType: 'url', sourceUrl: source.url, idempotencyKey: identity, retry: true }))
     expect(await screen.findByText('recipes.extraction.reviewLoadingTitle')).toBeTruthy()

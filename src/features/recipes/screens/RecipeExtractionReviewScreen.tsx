@@ -155,7 +155,7 @@ export default function RecipeExtractionReviewScreen({ extractionId }: RecipeExt
           <Text style={styles.body}>{failureMessage(t, extraction?.failure?.code)}</Text>
           {retryError ? <Text selectable style={styles.body}>{t('recipes.extraction.linkRequestFailed')}</Text> : null}
           {extraction?.source?.type === 'url' ? <>
-            {extraction.idempotencyKey && ['url_fetch_failed', 'provider_error'].includes(extraction.failure?.code ?? '') ?
+            {extraction.idempotencyKey && ['url_fetch_failed', 'provider_error', 'incomplete_recipe_source'].includes(extraction.failure?.code ?? '') ?
               <Button variant="primary" loading={isRetrying} onPress={() => void retry()}>{t('recipes.extraction.retryLink')}</Button> : null}
             <Button variant="secondary" disabled={isRetrying} onPress={() => router.replace({ pathname: '/(auth)/recipes/create', params: { entry: 'pdf' } })}>
               {t('recipes.extraction.scanFileInstead')}
