@@ -1,12 +1,13 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Feather } from '@expo/vector-icons'
 import { router } from 'expo-router'
-import React from 'react'
+import React, { useRef, useState } from 'react'
 import { ActivityIndicator, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import Button from '@/components/Button'
-import { getRecipeExtraction } from '@/features/recipes/api/recipeExtractionsRepo'
+import { createRecipeExtraction, getRecipeExtraction, type RecipeExtractionSource } from '@/features/recipes/api/recipeExtractionsRepo'
+import { recipeSourceDescription } from '@/features/recipes/utils/recipeLinkImport'
 import {
   createEmptyRecipeFormValues,
   type RecipeFormIngredient,
@@ -34,6 +35,19 @@ function failureMessage(t: (scope: string) => string, code?: string) {
       return t('recipes.extraction.failurePdfPageCountUnavailable')
     case 'provider_error':
       return t('recipes.extraction.failureProvider')
+    case 'source_requires_full_access':
+      return t('recipes.extraction.failurePaywall')
+    case 'incomplete_recipe_source':
+      return t('recipes.extraction.failureIncompleteLink')
+    case 'unsafe_source_url':
+      return t('recipes.extraction.invalidLink')
+    case 'url_content_too_large':
+      return t('recipes.extraction.failureLargeLink')
+    case 'url_access_blocked':
+    case 'url_fetch_failed':
+    case 'url_redirect_limit':
+    case 'unsupported_url_content':
+      return t('recipes.extraction.failureLink')
     default:
       return t('recipes.extraction.reviewFailedBody')
   }
@@ -69,12 +83,13 @@ function ingredients(value: unknown): RecipeFormIngredient[] {
   return items.length ? items : createEmptyRecipeFormValues().ingredients
 }
 
-function buildInitialValues(recipe: Record<string, unknown>): RecipeFormValues {
+function buildInitialValues(recipe: Record<string, unknown>, source: RecipeExtractionSource | undefined,
+  labels: { source: string; author: string; publication: string }): RecipeFormValues {
   return {
     ...createEmptyRecipeFormValues(),
     title: text(recipe.title),
     subtitle: text(recipe.subtitle),
-    description: text(recipe.description) || text(recipe.notes),
+    description: recipeSourceDescription(text(recipe.description), text(recipe.notes), source, labels),
     prepTimeMinutes: text(recipe.prep_time_minutes) || text(recipe.prepTimeMinutes),
     cookTimeMinutes: text(recipe.cook_time_minutes) || text(recipe.cookTimeMinutes),
     servings: text(recipe.servings),
@@ -87,6 +102,10 @@ function buildInitialValues(recipe: Record<string, unknown>): RecipeFormValues {
 
 export default function RecipeExtractionReviewScreen({ extractionId }: RecipeExtractionReviewScreenProps) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const [isRetrying, setIsRetrying] = useState(false)
+  const [retryError, setRetryError] = useState(false)
+  const retryInFlight = useRef(false)
   const extractionQuery = useQuery({
     queryKey: ['recipe-extraction', extractionId],
     queryFn: () => getRecipeExtraction(extractionId),
@@ -98,7 +117,22 @@ export default function RecipeExtractionReviewScreen({ extractionId }: RecipeExt
   })
 
   const extraction = extractionQuery.data
-  const initialValues = extraction?.recipe ? buildInitialValues(extraction.recipe) : null
+  const initialValues = extraction?.recipe ? buildInitialValues(extraction.recipe, extraction.source, {
+    source: t('recipes.extraction.sourceLabel'), author: t('recipes.extraction.authorLabel'), publication: t('recipes.extraction.publicationLabel'),
+  }) : null
+  const retry = async () => {
+    if (retryInFlight.current || !extraction?.source?.url || !extraction.idempotencyKey) return
+    retryInFlight.current = true
+    setIsRetrying(true)
+    setRetryError(false)
+    try {
+      const retried = await createRecipeExtraction({ sourceType: 'url', sourceUrl: extraction.source.url,
+        idempotencyKey: extraction.idempotencyKey, retry: true })
+      if (!retried) throw new Error('Recipe extraction unavailable')
+      queryClient.setQueryData(['recipe-extraction', extractionId], retried)
+    } catch { setRetryError(true) }
+    finally { retryInFlight.current = false; setIsRetrying(false) }
+  }
 
   if (extractionQuery.isLoading || extraction?.status === 'queued' || extraction?.status === 'processing') {
     return (
@@ -119,6 +153,14 @@ export default function RecipeExtractionReviewScreen({ extractionId }: RecipeExt
           <Feather name="alert-circle" size={44} style={styles.icon} />
           <Text style={styles.title}>{t('recipes.extraction.reviewFailedTitle')}</Text>
           <Text style={styles.body}>{failureMessage(t, extraction?.failure?.code)}</Text>
+          {retryError ? <Text selectable style={styles.body}>{t('recipes.extraction.linkRequestFailed')}</Text> : null}
+          {extraction?.source?.type === 'url' ? <>
+            {extraction.idempotencyKey && ['url_fetch_failed', 'provider_error'].includes(extraction.failure?.code ?? '') ?
+              <Button variant="primary" loading={isRetrying} onPress={() => void retry()}>{t('recipes.extraction.retryLink')}</Button> : null}
+            <Button variant="secondary" disabled={isRetrying} onPress={() => router.replace({ pathname: '/(auth)/recipes/create', params: { entry: 'pdf' } })}>
+              {t('recipes.extraction.scanFileInstead')}
+            </Button>
+          </> : null}
           <Button variant="secondary" size="md" onPress={() => router.back()}>
             {t('recipes.documentDetail.goBack')}
           </Button>

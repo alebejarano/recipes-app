@@ -1,5 +1,5 @@
 import CreateRecipeScreen, {
-  type CreateRecipeEntry,
+  type CreateRecipeImportEntry as CreateRecipeEntry,
   type CreateRecipeVariant,
 } from '@/features/recipes/screens/CreateRecipeScreen'
 import { useLocalSearchParams } from 'expo-router'
@@ -14,7 +14,7 @@ export default function CreateRecipeRoute() {
   const variant: CreateRecipeVariant =
     params?.variant === 'onboarding' ? 'onboarding' : 'app'
   const entry: CreateRecipeEntry | undefined =
-    params?.entry === 'pdf' || params?.entry === 'scratch' ? params.entry : undefined
+    params?.entry === 'pdf' || params?.entry === 'scratch' || params?.entry === 'url' ? params.entry : undefined
 
   return (
     <CreateRecipeScreen

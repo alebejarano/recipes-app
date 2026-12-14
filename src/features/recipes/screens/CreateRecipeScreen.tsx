@@ -15,6 +15,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import Button from '@/components/Button'
+import RecipeLinkImportForm from '@/features/recipes/components/RecipeLinkImportForm'
 import { useTranslation } from '@/localization'
 import { createThemedStyles } from '@/styles/createStyles'
 
@@ -53,10 +54,11 @@ import { layout } from '@/styles/layout'
 
 export type CreateRecipeVariant = 'onboarding' | 'app'
 export type CreateRecipeEntry = 'scratch' | 'pdf'
+export type CreateRecipeImportEntry = CreateRecipeEntry | 'url'
 
 interface CreateRecipeScreenProps {
   variant?: CreateRecipeVariant
-  entry?: CreateRecipeEntry
+  entry?: CreateRecipeImportEntry
   onSaved?: (recipeId: string) => void
   onBack?: () => void
   initialRecipeValues?: RecipeFormValues
@@ -130,7 +132,7 @@ export default function CreateRecipeScreen({
   const importPlan = isPremium ? 'premium' : 'free'
 
   const isOnboarding = variant === 'onboarding'
-  const [entryMode, setEntryMode] = useState<CreateRecipeEntry | null>(
+  const [entryMode, setEntryMode] = useState<CreateRecipeImportEntry | null>(
     isOnboarding ? 'scratch' : entry ?? null
   )
   const [isUnitPickerOpen, setIsUnitPickerOpen] = useState(false)
@@ -490,7 +492,7 @@ export default function CreateRecipeScreen({
                 <View style={styles.header}>
                   <Text style={styles.title}>{screenTitle}</Text>
                   <Text style={styles.subtitle}>
-                    {subtitleOverride ?? (entryMode === 'pdf'
+                    {subtitleOverride ?? (entryMode === 'url' ? t('recipes.extraction.linkHelp') : entryMode === 'pdf'
                       ? t('recipes.create.importSubtitle')
                       : folderContextMessage ?? t('recipes.create.scratchSubtitle'))}
                   </Text>
@@ -502,7 +504,10 @@ export default function CreateRecipeScreen({
                   </View>
                 ) : null}
 
-                {entryMode === 'pdf' ? (
+                {entryMode === 'url' ? (
+                  <RecipeLinkImportForm onRequirePremium={() => router.push({ pathname: premiumPath as never,
+                    params: { returnTo: `${createPath}?entry=url` } })} />
+                ) : entryMode === 'pdf' ? (
                   <RecipeDocumentForm
                     ref={documentFormRef}
                     isSubmitting={documentMutation.isPending}
@@ -552,6 +557,10 @@ export default function CreateRecipeScreen({
                   >
                     {t('recipes.create.chooseFile')}
                   </Button>
+                  {!isOnboarding && routeMode === 'auth' ? <Button variant="secondary" size="lg" onPress={() => setEntryMode('url')}
+                    icon={<Feather name="link" size={18} style={styles.choiceIconSecondary} />}>
+                    {t('recipes.extraction.pasteLink')}
+                  </Button> : null}
                   <Text style={styles.choiceHelperText}>
                     {t('recipes.create.chooseHelper')}
                   </Text>
@@ -573,7 +582,7 @@ export default function CreateRecipeScreen({
           </ScrollView>
 
           {/* The entry picker has its own choices; actions belong to a form. */}
-          {entryMode && !isUnitPickerOpen ? (
+          {entryMode && entryMode !== 'url' && !isUnitPickerOpen ? (
             <View
               style={[
                 styles.footer,

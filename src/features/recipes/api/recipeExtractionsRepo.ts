@@ -3,8 +3,25 @@ import { supabase } from '@/lib/supabase'
 
 const RECIPE_EXTRACTION_TIMEOUT_MS = 15_000
 
+export type RecipeExtractionSource = {
+  type: 'url' | 'image' | 'pdf'
+  url: string | null
+  resolved_url?: string | null
+  author?: string | null
+  publication?: string | null
+}
+
+export type UrlRecipeExtractionRequest = {
+  sourceType: 'url'
+  sourceUrl: string
+  idempotencyKey: string
+  retry?: boolean
+}
+
 export type RecipeExtraction = {
   id: string
+  idempotencyKey?: string
+  source?: RecipeExtractionSource
   status: 'queued' | 'processing' | 'completed' | 'failed'
   recipe: Record<string, unknown> | null
   missingFields: string[]
@@ -16,10 +33,11 @@ export type RecipeExtraction = {
 
 type RecipeExtractionResponse = Omit<RecipeExtraction, 'missingFields'> & {
   missing_fields?: unknown
+  idempotency_key?: unknown
 }
 
 export class RecipeExtractionRequestError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(message: string, public readonly status: number, public readonly code?: string) {
     super(message)
     this.name = 'RecipeExtractionRequestError'
   }
@@ -33,6 +51,7 @@ function parseRecipeExtraction(payload: unknown): RecipeExtraction {
   const extraction = payload as RecipeExtractionResponse
   return {
     ...extraction,
+    idempotencyKey: typeof extraction.idempotency_key === 'string' ? extraction.idempotency_key : undefined,
     missingFields: Array.isArray(extraction.missing_fields)
       ? extraction.missing_fields.filter((field): field is string => typeof field === 'string')
       : [],
@@ -95,7 +114,7 @@ export async function getRecipeExtractionUsage() {
   return { used: typeof usage.used === 'number' ? usage.used : 0, limit: typeof usage.limit === 'number' ? usage.limit : 10 }
 }
 
-export async function createRecipeExtraction(recipeDocumentImportId: string) {
+export async function createRecipeExtraction(input: string | UrlRecipeExtractionRequest) {
   const apiUrl = getApiUrl()
   if (!apiUrl) return null
 
@@ -105,9 +124,11 @@ export async function createRecipeExtraction(recipeDocumentImportId: string) {
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
-      'Idempotency-Key': recipeDocumentImportId,
+      'Idempotency-Key': typeof input === 'string' ? input : input.idempotencyKey,
     },
-    body: JSON.stringify({ recipe_document_import_id: recipeDocumentImportId }),
+    body: JSON.stringify(typeof input === 'string'
+      ? { recipe_document_import_id: input }
+      : { source_type: 'url', source_url: input.sourceUrl, ...(input.retry ? { retry: true } : {}) }),
     timeoutMs: RECIPE_EXTRACTION_TIMEOUT_MS,
     timeoutMessage: 'Recipe extraction request timed out',
     logOperation: 'create_recipe_extraction',
@@ -118,7 +139,9 @@ export async function createRecipeExtraction(recipeDocumentImportId: string) {
   if (!response.ok) {
     throw new RecipeExtractionRequestError(
       extractErrorMessage(payload, 'Unable to start recipe extraction.'),
-      response.status
+      response.status,
+      payload && typeof payload === 'object' && typeof (payload as { code?: unknown }).code === 'string'
+        ? (payload as { code: string }).code : undefined
     )
   }
 
